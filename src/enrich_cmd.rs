@@ -15,10 +15,14 @@ const RAW_SESSION_SOURCES: &[&str] = &["session", "archive"];
 /// Session search budget inside the 15s UserPromptSubmit hook timeout; hosted
 /// query embeddings have multi-second tails, and KB PageIndex still needs time.
 const SESSION_SEARCH_DEADLINE: Duration = Duration::from_secs(12);
+/// Pi's runtime-only end_turn nudge (`END_TURN_CONTINUATION_INSTRUCTION` in
+/// pi's agent-loop.ts). Nobody typed it, so there is nothing to recall for it,
+/// and context added to it is re-sent uncached whenever the bridge drops it.
+const PI_END_TURN_NUDGE: &str = "Your previous response was already delivered. Do not continue, repeat, or infer a new user request. Call `end_turn` now with a concise reason.";
 
 pub async fn run_enrich(prompt: Option<String>, limit: usize) -> Result<()> {
     let prompt = read_prompt(prompt, std::io::stdin().lock())?;
-    if prompt.is_empty() {
+    if !needs_enrichment(&prompt) {
         print_hook_output("");
         return Ok(());
     }
@@ -33,6 +37,11 @@ pub async fn run_enrich(prompt: Option<String>, limit: usize) -> Result<()> {
         print_hook_output(&sections.join("\n\n"));
     }
     Ok(())
+}
+
+fn needs_enrichment(prompt: &str) -> bool {
+    let prompt = prompt.trim();
+    !prompt.is_empty() && prompt != PI_END_TURN_NUDGE
 }
 
 fn read_prompt(prompt: Option<String>, mut hook_input: impl Read) -> Result<String> {
@@ -230,6 +239,21 @@ mod tests {
         let result = within_deadline(async { Ok(7) }, Duration::from_secs(1)).await;
 
         assert_eq!(result.unwrap(), 7);
+    }
+
+    #[test]
+    fn pi_end_turn_nudge_is_not_enriched() {
+        assert!(!needs_enrichment(PI_END_TURN_NUDGE));
+        assert!(!needs_enrichment(&format!("{PI_END_TURN_NUDGE}\n")));
+        assert!(!needs_enrichment(""));
+    }
+
+    #[test]
+    fn prompt_quoting_the_nudge_is_still_enriched() {
+        assert!(needs_enrichment(&format!(
+            "why does pi send \"{PI_END_TURN_NUDGE}\"?"
+        )));
+        assert!(needs_enrichment("tauri"));
     }
 
     #[test]
