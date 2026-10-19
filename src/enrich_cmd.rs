@@ -19,6 +19,10 @@ const SESSION_SEARCH_DEADLINE: Duration = Duration::from_secs(12);
 /// pi's agent-loop.ts). Nobody typed it, so there is nothing to recall for it,
 /// and context added to it is re-sent uncached whenever the bridge drops it.
 const PI_END_TURN_NUDGE: &str = "Your previous response was already delivered. Do not continue, repeat, or infer a new user request. Call `end_turn` now with a concise reason.";
+/// Pi's self-restart notice (`RESTART_NOTICE` in pi's self-restart extension),
+/// sent with a trailing ` PID: <n>.` that changes every restart.
+const PI_RESTART_NOTICE: &str =
+    "The agent process was restarted by tool request. Continue from the current session.";
 
 pub async fn run_enrich(prompt: Option<String>, limit: usize) -> Result<()> {
     let prompt = read_prompt(prompt, std::io::stdin().lock())?;
@@ -41,7 +45,7 @@ pub async fn run_enrich(prompt: Option<String>, limit: usize) -> Result<()> {
 
 fn needs_enrichment(prompt: &str) -> bool {
     let prompt = prompt.trim();
-    !prompt.is_empty() && prompt != PI_END_TURN_NUDGE
+    !prompt.is_empty() && prompt != PI_END_TURN_NUDGE && !prompt.starts_with(PI_RESTART_NOTICE)
 }
 
 fn read_prompt(prompt: Option<String>, mut hook_input: impl Read) -> Result<String> {
@@ -246,6 +250,21 @@ mod tests {
         assert!(!needs_enrichment(PI_END_TURN_NUDGE));
         assert!(!needs_enrichment(&format!("{PI_END_TURN_NUDGE}\n")));
         assert!(!needs_enrichment(""));
+    }
+
+    #[test]
+    fn pi_restart_notice_is_not_enriched() {
+        assert!(!needs_enrichment(&format!(
+            "{PI_RESTART_NOTICE} PID: 2520097."
+        )));
+        assert!(!needs_enrichment(PI_RESTART_NOTICE));
+    }
+
+    #[test]
+    fn prompt_mentioning_the_restart_notice_is_still_enriched() {
+        assert!(needs_enrichment(&format!(
+            "why do I see \"{PI_RESTART_NOTICE}\"?"
+        )));
     }
 
     #[test]
