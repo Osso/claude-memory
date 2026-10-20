@@ -67,14 +67,17 @@ added merely to preserve duplicate occurrences.
 - Claude archive: `~/.claude/archive/**/*.jsonl.zst`, with `source=archive`
 - Codex active: `~/.codex/sessions/**/*.jsonl`, with `source=session`
 - Codex archive: `~/.codex/archived_sessions/**/*.jsonl`, with `source=archive`
-- Pi: `~/.config/pi/agent/sessions/**/*.jsonl`, with `source=session`
+- Pi: `~/.config/pi/agent/sessions/**/*.jsonl` and `**/*.jsonl.zst`, with `source=session`
 
 Pi archive status is metadata; archived sessions remain in the same session
 tree. Discovery requires the Pi session header and therefore excludes detached
-job/runtime JSONL artifacts. User text becomes `type=prompt`; assistant text
+job/runtime JSONL artifacts. Compressed Pi sessions use the existing zstd
+extractors with `source=session` and the same `session_id` as uncompressed
+sessions. Discovery requires the first JSON record on the decoded stream to
+have `type=session` for either suffix. User text becomes `type=prompt`; assistant text
 becomes `type=answer`. Text is joined and split into overlapping embedding
 chunks. `claude-memory index-file` auto-detects Claude, Codex, and Pi JSONL and
-also accepts Claude `.jsonl.zst` archives, writing both history types to the
+also accepts Claude archives and Pi `.jsonl.zst` sessions, writing both history types to the
 same collection.
 
 Session-history indexing does not read project summaries or KB Markdown.
@@ -93,6 +96,12 @@ vector size differs from an existing collection; the mismatch check never
 replaces that collection. Production uses
 `claude-session-history-qwen3-8b`; `claude-session-history` remains available
 for rollback.
+
+Paths are not part of identity. Incremental indexing does not remove existing
+points when their paths disappear and skips unchanged chunks rather than
+refreshing payloads. Renaming a Pi `.jsonl` to `.jsonl.zst` therefore retains the
+existing stored path, not the compressed filename. Search reads indexed content
+without reopening that path, so unchanged transcripts remain searchable.
 
 The `--fresh` flag ignores loaded hashes for a complete re-index. It does not
 change the collection or payload model.

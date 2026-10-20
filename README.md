@@ -43,7 +43,8 @@ claude-memory stats
 Claude Code, Codex, and Pi session shutdown integrations automatically run
 `claude-memory index-file <transcript_path>`. Manual `claude-memory index` is
 incremental backfill and recovery across Claude active/archive, Codex
-active/archive, and Pi session JSONL files. Existing hashes are skipped unless
+active/archive, and Pi `.jsonl` / `.jsonl.zst` sessions; see the
+[session-history spec](docs/specs/prompt-answer-history.md). Existing hashes are skipped unless
 `--fresh` is supplied. Search runs one globally ranked prompt+answer
 query over the configured session-history collection; `--type
 prompts|answers` provides optional filtering, `--session <id-substring>`

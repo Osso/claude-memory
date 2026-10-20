@@ -327,7 +327,7 @@ fn identical_prompt_text_from_session_and_archive_has_distinct_history_hashes() 
     assert_ne!(history_hash(&session), history_hash(&archive));
 }
 
-async fn start_embedding_server() -> (
+pub(super) async fn start_embedding_server() -> (
     String,
     Arc<AtomicUsize>,
     oneshot::Sender<()>,

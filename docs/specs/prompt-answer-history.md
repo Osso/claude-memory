@@ -23,6 +23,10 @@ Prompt and answer history indexing stores raw user prompts and assistant respons
 - [x] Index user and assistant messages from active and archived Codex JSONL files.
 - [x] Index user and assistant messages from Pi session JSONL files, including archived sessions that remain in the session tree.
 - [x] Exclude Pi detached-job and runtime JSONL artifacts that lack a Pi session header.
+- [x] Discover and index Pi `.jsonl.zst` transcripts under the Pi session tree, preserving searchable prompts and answers, `source=session`, and `session_id`.
+- [x] Require the first JSON record on the decoded stream to have `type=session` for Pi discovery; reject runtime artifacts even if a session header appears later.
+- [x] Preserve searchable content without duplication across an indexing restart when the same Pi session changes from `.jsonl` to `.jsonl.zst`.
+- [x] Preserve Pi session metadata when indexing a compressed transcript with `index-file`.
 - [x] Deduplicate existing chunks and repeated identical chunks within the same type/source.
 - [x] Index a single supported conversation file into the same prompt and answer views.
 - [x] Run `claude-memory index-file <transcript_path>` automatically from Claude Code, Codex, and Pi session shutdown integration.
@@ -74,6 +78,12 @@ Prompt and answer history indexing stores raw user prompts and assistant respons
 - `src/qdrant_hybrid.rs` — creates and validates the configured dense+sparse collection and query vectors.
 
 ## Tests asserting this spec
+
+- `src/index_pi_tests.rs`
+  - [x] `compressed_pi_discovery_validates_decoded_session_header`
+  - [x] `compressed_pi_fixture_is_searchable_as_session`
+  - [x] `compressed_pi_rename_retains_search_results_without_duplicates_after_restart`
+  - [x] `compressed_pi_single_file_preserves_session_metadata`
 
 - `src/index_profile_tests.rs`
   - [x] `indexing_writes_only_the_configured_collection`

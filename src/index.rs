@@ -179,6 +179,12 @@ pub fn collect_index_files(sources: &IndexSources<'_>) -> Vec<IndexFile> {
         IndexFileSource::Session,
         is_pi_session_jsonl,
     ));
+    files.extend(collect_index_files_from(
+        sources.pi_sessions_dir,
+        IndexFileFormat::ClaudeZst,
+        IndexFileSource::Session,
+        is_pi_session_zst,
+    ));
     files.sort_by(|left, right| left.path.cmp(&right.path));
     files
 }
@@ -221,7 +227,28 @@ fn is_pi_session_jsonl(path: &Path) -> bool {
     let Ok(file) = std::fs::File::open(path) else {
         return false;
     };
-    BufReader::new(file)
+    read_pi_session_header(BufReader::new(file))
+}
+
+fn is_pi_session_zst(path: &Path) -> bool {
+    if !is_jsonl_zst(path) {
+        return false;
+    }
+    let decoded = std::fs::File::open(path).and_then(zstd::Decoder::new);
+    match decoded {
+        Ok(reader) => read_pi_session_header(BufReader::new(reader)),
+        Err(error) => {
+            tracing::warn!(
+                "Failed to open compressed Pi session {}: {error}",
+                path.display()
+            );
+            false
+        }
+    }
+}
+
+fn read_pi_session_header(reader: impl BufRead) -> bool {
+    reader
         .lines()
         .map_while(Result::ok)
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(&line).ok())
@@ -357,6 +384,9 @@ fn extract_index_file(
             };
             extract_claude_jsonl(&file.path, base_path, history_type)?
         }
+        IndexFileFormat::ClaudeZst if file.source == IndexFileSource::Session => {
+            extract_pi_zst(&file.path, sources.pi_sessions_dir, history_type)?
+        }
         IndexFileFormat::ClaudeZst => extract_claude_zst(&file.path, history_type)?,
         IndexFileFormat::Codex => {
             let base_path = match file.source {
@@ -391,6 +421,20 @@ fn extract_claude_zst(path: &Path, history_type: HistoryType) -> Result<Vec<Inde
         HistoryType::Prompt => extract_zst(path),
         HistoryType::Answer => extract_zst_answers(path),
     }
+}
+
+fn extract_pi_zst(
+    path: &Path,
+    base_path: &Path,
+    history_type: HistoryType,
+) -> Result<Vec<IndexedChunk>> {
+    let mut chunks = extract_claude_zst(path, history_type)?;
+    let relative_path = path.strip_prefix(base_path).unwrap_or(path);
+    for chunk in &mut chunks {
+        chunk.source = "session".to_string();
+        chunk.path = relative_path.to_string_lossy().to_string();
+    }
+    Ok(chunks)
 }
 
 fn extract_codex_jsonl_history(
@@ -559,6 +603,9 @@ pub(crate) fn extract_single_file_history(
     let base_path = path.parent().unwrap_or(path);
     let mut chunks = match read_index_file_format(path)? {
         IndexFileFormat::ClaudePi => extract_claude_jsonl(path, base_path, history_type)?,
+        IndexFileFormat::ClaudeZst if is_pi_session_zst(path) => {
+            extract_pi_zst(path, base_path, history_type)?
+        }
         IndexFileFormat::ClaudeZst => extract_claude_zst(path, history_type)?,
         IndexFileFormat::Codex => extract_codex_jsonl_history(path, base_path, history_type)?,
     };
@@ -615,6 +662,9 @@ pub async fn show_stats() -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+#[path = "index_pi_tests.rs"]
+mod index_pi_tests;
 #[cfg(test)]
 #[path = "index_profile_tests.rs"]
 mod index_profile_tests;
