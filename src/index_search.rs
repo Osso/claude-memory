@@ -125,14 +125,7 @@ pub async fn search_prompt_sources(
     limit: usize,
     sources: &[&str],
 ) -> Result<Vec<SearchResult>> {
-    search_collection(
-        query,
-        limit,
-        sources.iter().copied(),
-        Some(HistoryType::Prompt),
-        None,
-    )
-    .await
+    search_sources(query, limit, sources, HistoryType::Prompt).await
 }
 
 pub async fn search_answer_sources(
@@ -140,11 +133,20 @@ pub async fn search_answer_sources(
     limit: usize,
     sources: &[&str],
 ) -> Result<Vec<SearchResult>> {
+    search_sources(query, limit, sources, HistoryType::Answer).await
+}
+
+async fn search_sources(
+    query: &str,
+    limit: usize,
+    sources: &[&str],
+    history_type: HistoryType,
+) -> Result<Vec<SearchResult>> {
     search_collection(
         query,
         limit,
         sources.iter().copied(),
-        Some(HistoryType::Answer),
+        Some(history_type),
         None,
     )
     .await

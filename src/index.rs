@@ -143,50 +143,45 @@ pub async fn run_index_sources(
 
 /// Recursively discover supported files from every configured source root.
 pub fn collect_index_files(sources: &IndexSources<'_>) -> Vec<IndexFile> {
-    let mut files = collect_index_files_from(
-        sources.claude_projects_dir,
-        IndexFileFormat::ClaudePi,
-        IndexFileSource::Session,
-        is_jsonl,
-    );
-    files.extend(collect_index_files_from(
-        sources.claude_archive_dir,
-        IndexFileFormat::ClaudeZst,
-        IndexFileSource::Archive,
-        is_jsonl_zst,
-    ));
-    files.extend(collect_index_files_from(
-        sources.claude_archive_dir,
-        IndexFileFormat::ClaudePi,
-        IndexFileSource::Archive,
-        is_jsonl,
-    ));
-    files.extend(collect_index_files_from(
-        sources.codex_sessions_dir,
-        IndexFileFormat::Codex,
-        IndexFileSource::Session,
-        is_jsonl,
-    ));
-    files.extend(collect_index_files_from(
-        sources.codex_archive_dir,
-        IndexFileFormat::Codex,
-        IndexFileSource::Archive,
-        is_jsonl,
-    ));
-    files.extend(collect_index_files_from(
-        sources.pi_sessions_dir,
-        IndexFileFormat::ClaudePi,
-        IndexFileSource::Session,
-        is_pi_session_jsonl,
-    ));
-    files.extend(collect_index_files_from(
-        sources.pi_sessions_dir,
-        IndexFileFormat::ClaudeZst,
-        IndexFileSource::Session,
-        is_pi_session_zst,
-    ));
+    let mut files: Vec<_> = discovery_roots(sources)
+        .into_iter()
+        .flat_map(|(root, format, source, matches)| {
+            collect_index_files_from(root, format, source, matches)
+        })
+        .collect();
     files.sort_by(|left, right| left.path.cmp(&right.path));
     files
+}
+
+type DiscoveryRoot<'a> = (
+    &'a Path,
+    IndexFileFormat,
+    IndexFileSource,
+    fn(&Path) -> bool,
+);
+
+fn discovery_roots<'a>(sources: &IndexSources<'a>) -> [DiscoveryRoot<'a>; 7] {
+    use IndexFileFormat::{ClaudePi, ClaudeZst, Codex};
+    use IndexFileSource::{Archive, Session};
+    [
+        (sources.claude_projects_dir, ClaudePi, Session, is_jsonl),
+        (sources.claude_archive_dir, ClaudeZst, Archive, is_jsonl_zst),
+        (sources.claude_archive_dir, ClaudePi, Archive, is_jsonl),
+        (sources.codex_sessions_dir, Codex, Session, is_jsonl),
+        (sources.codex_archive_dir, Codex, Archive, is_jsonl),
+        (
+            sources.pi_sessions_dir,
+            ClaudePi,
+            Session,
+            is_pi_session_jsonl,
+        ),
+        (
+            sources.pi_sessions_dir,
+            ClaudeZst,
+            Session,
+            is_pi_session_zst,
+        ),
+    ]
 }
 
 fn collect_index_files_from(
