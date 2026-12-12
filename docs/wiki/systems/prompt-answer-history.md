@@ -88,7 +88,10 @@ retired. KB PageIndex and transcript PageIndex remain separate features.
 
 ## Deduplication and writes
 
-Index startup scrolls existing `hash` payloads from the configured collection.
+Manual `index` scrolls existing hashes for backfill. `index-file` derives the
+unique point IDs for the input and requests only their `hash` payloads in
+batches of at most 1,000 IDs. An empty file with a valid session header needs
+no database query.
 Each input is filtered against those hashes and against hashes already seen in
 the same input. New chunks are embedded in batches and upserted with their
 payload metadata. A separate collection is required when the selected model or

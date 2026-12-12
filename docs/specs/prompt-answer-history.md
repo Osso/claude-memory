@@ -28,7 +28,7 @@ Prompt and answer history indexing stores raw user prompts and assistant respons
 - [x] Preserve searchable content without duplication across an indexing restart when the same Pi session changes from `.jsonl` to `.jsonl.zst`.
 - [x] Preserve Pi session metadata when indexing a compressed transcript with `index-file`.
 - [x] Deduplicate existing chunks and repeated identical chunks within the same type/source.
-- [x] Index a single supported conversation file into the same prompt and answer views.
+- [x] Index a single supported conversation file into the same prompt and answer views. Check for duplicates using only that file's candidate point identities, without reading unrelated history.
 - [x] Run `claude-memory index-file <transcript_path>` automatically from Claude Code, Codex, and Pi session shutdown integration.
 - [x] Auto-detect Claude, Codex, and Pi JSONL formats for `index-file`.
 - [x] Reserve manual `claude-memory index` for incremental backfill and recovery; skip existing hashes unless `--fresh` is supplied.

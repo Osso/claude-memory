@@ -254,6 +254,16 @@ fn read_pi_session_header(reader: impl BufRead) -> bool {
 }
 
 async fn init_index_state(batch_size: usize, fresh: bool, delay_ms: u64) -> Result<IndexState> {
+    let (client, collection) = connect_history_collection().await?;
+    let hashes = load_hashes(&client, &collection, fresh).await?;
+    let embedder = Embedder::new()?;
+    eprintln!("Found {} chunks in {}", hashes.len(), collection);
+    Ok(build_index_state(
+        client, embedder, hashes, batch_size, delay_ms, collection,
+    ))
+}
+
+async fn connect_history_collection() -> Result<(Qdrant, String)> {
     let client = Qdrant::from_url(QDRANT_URL)
         .build()
         .context("failed to connect to Qdrant")?;
@@ -265,17 +275,7 @@ async fn init_index_state(batch_size: usize, fresh: bool, delay_ms: u64) -> Resu
         embedding.vector_size,
     )
     .await?;
-    let hashes = load_hashes(&client, &embedding.collection, fresh).await?;
-    let embedder = Embedder::new()?;
-    eprintln!("Found {} chunks in {}", hashes.len(), embedding.collection);
-    Ok(build_index_state(
-        client,
-        embedder,
-        hashes,
-        batch_size,
-        delay_ms,
-        embedding.collection,
-    ))
+    Ok((client, embedding.collection))
 }
 
 async fn load_hashes(client: &Qdrant, collection: &str, fresh: bool) -> Result<HashSet<String>> {
@@ -625,12 +625,18 @@ fn is_archive_session_path(path: &Path) -> bool {
 
 /// Index a single conversation file (both prompts and answers).
 pub async fn index_file(path: &Path, batch_size: usize) -> Result<usize> {
-    let state = init_index_state(batch_size, false, 0).await?;
-    let prompts = extract_single_file_history(path, HistoryType::Prompt)?;
-    let answers = extract_single_file_history(path, HistoryType::Answer)?;
-
-    let prompt_count = index_new_chunks(&state, &prompts).await?;
-    let answer_count = index_new_chunks(&state, &answers).await?;
+    let mut chunks = extract_single_file_history(path, HistoryType::Prompt)?;
+    let prompt_end = chunks.len();
+    chunks.extend(extract_single_file_history(path, HistoryType::Answer)?);
+    if chunks.is_empty() {
+        return Ok(0);
+    }
+    let (client, collection) = connect_history_collection().await?;
+    let hashes = index_writer::fetch_file_hashes(&client, &collection, &chunks).await?;
+    let state = build_index_state(client, Embedder::new()?, hashes, batch_size, 0, collection);
+    let (prompts, answers) = chunks.split_at(prompt_end);
+    let prompt_count = index_new_chunks(&state, prompts).await?;
+    let answer_count = index_new_chunks(&state, answers).await?;
     Ok(prompt_count + answer_count)
 }
 

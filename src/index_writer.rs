@@ -1,6 +1,9 @@
 use anyhow::{Context, Result};
 use qdrant_client::Qdrant;
-use qdrant_client::qdrant::{PointStruct, ScrollPointsBuilder, UpsertPointsBuilder, Value};
+use qdrant_client::qdrant::{
+    GetPointsBuilder, PayloadIncludeSelector, PointId, PointStruct, ScrollPointsBuilder,
+    UpsertPointsBuilder, Value,
+};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
@@ -25,6 +28,29 @@ fn is_unseen_chunk(
 ) -> bool {
     let hash = history_hash(chunk);
     !existing.contains(&hash) && seen.insert(hash)
+}
+
+/// Query only the deterministic point IDs that this file can write.
+pub(super) async fn fetch_file_hashes(
+    client: &Qdrant,
+    collection: &str,
+    chunks: &[IndexedChunk],
+) -> Result<HashSet<String>> {
+    const IDS_PER_REQUEST: usize = 1000;
+    let unique: HashSet<_> = chunks.iter().map(point_id_for_chunk).collect();
+    let ids: Vec<PointId> = unique.into_iter().map(PointId::from).collect();
+    let mut hashes = HashSet::new();
+    for batch in ids.chunks(IDS_PER_REQUEST) {
+        let request = GetPointsBuilder::new(collection, batch.to_vec())
+            .with_payload(PayloadIncludeSelector::new(vec!["hash".to_string()]))
+            .with_vectors(false);
+        let page = client
+            .get_points(request)
+            .await
+            .context("failed to fetch file hashes")?;
+        collect_hashes_from_page(&mut hashes, &page.result);
+    }
+    Ok(hashes)
 }
 
 /// Get all existing chunk hashes from Qdrant.
@@ -156,6 +182,47 @@ pub(crate) fn history_hash(chunk: &IndexedChunk) -> String {
         chunk.source,
         chunk.chunk.hash
     )
+}
+
+#[cfg(test)]
+fn fixture_prompt(n: usize) -> IndexedChunk {
+    IndexedChunk {
+        chunk: crate::chunk::chunk_text(&format!("synthetic prompt {n}")).remove(0),
+        history_type: crate::extract::HistoryType::Prompt,
+        source: "session".into(),
+        path: "fixture.jsonl".into(),
+        session_id: None,
+    }
+}
+
+#[tokio::test]
+async fn file_lookup_returns_only_existing_candidates_across_batches() {
+    let client = Qdrant::from_url(super::QDRANT_URL).build().unwrap();
+    let collection = format!("test-file-lookup-{}", Uuid::new_v4());
+    crate::qdrant_hybrid::ensure_hybrid_collection_with_vector_size(&client, &collection, 4)
+        .await
+        .unwrap();
+    let mut chunks: Vec<_> = (0..1002).map(fixture_prompt).collect();
+    let points: Vec<_> = chunks
+        .iter()
+        .map(|chunk| build_single_point(chunk, vec![1.0; 4]))
+        .collect();
+    client
+        .upsert_points(UpsertPointsBuilder::new(&collection, points).wait(true))
+        .await
+        .unwrap();
+    chunks.pop();
+    let expected: HashSet<_> = chunks.iter().map(history_hash).collect();
+    chunks.push(fixture_prompt(0));
+    let mut answer = fixture_prompt(1);
+    answer.history_type = crate::extract::HistoryType::Answer;
+    chunks.push(answer);
+    let mut archived = fixture_prompt(2);
+    archived.source = "archive".into();
+    chunks.push(archived);
+    let found = fetch_file_hashes(&client, &collection, &chunks).await;
+    client.delete_collection(&collection).await.unwrap();
+    assert_eq!(found.unwrap(), expected);
 }
 
 fn point_payload(chunk: &IndexedChunk) -> HashMap<String, Value> {
