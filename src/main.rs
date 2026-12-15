@@ -9,10 +9,10 @@ mod indexing_cmds;
 mod kb_page_index_cli;
 mod transcript_page_index_cli;
 use indexing_cmds::{
-    IndexCommandOptions, run_index_cmd, run_index_file_cmd, run_kb_page_index_build,
-    run_kb_page_index_query, run_page_index, run_transcript_page_index_content,
-    run_transcript_page_index_document, run_transcript_page_index_query,
-    run_transcript_page_index_structure,
+    IndexCommandOptions, run_backfill_projects_cmd, run_index_cmd, run_index_file_cmd,
+    run_kb_page_index_build, run_kb_page_index_query, run_page_index,
+    run_transcript_page_index_content, run_transcript_page_index_document,
+    run_transcript_page_index_query, run_transcript_page_index_structure,
 };
 use kb_page_index_cli::KbPageIndexCommand;
 use transcript_page_index_cli::TranscriptPageIndexCommand;
@@ -81,6 +81,13 @@ enum Command {
         /// Batch size for embedding
         #[arg(long, default_value = "10")]
         batch_size: usize,
+    },
+
+    /// Set the `project` payload on existing points from their source files
+    BackfillProjects {
+        /// Print the resulting coverage without writing
+        #[arg(long)]
+        dry_run: bool,
     },
 
     /// Build local transcript outline PageIndex trees for Claude/Codex sessions
@@ -163,6 +170,7 @@ async fn run_command(command: Command) -> Result<()> {
         Command::IndexSandboxes { batch_size } => {
             index::index_sandboxes(batch_size).await.map(|_| ())
         }
+        Command::BackfillProjects { dry_run } => run_backfill_projects_cmd(dry_run).await,
         Command::TranscriptPageIndex { command } => {
             run_transcript_page_index_command(command).await
         }

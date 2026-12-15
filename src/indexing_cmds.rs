@@ -61,6 +61,20 @@ pub async fn run_index_cmd(options: IndexCommandOptions) -> Result<()> {
     index::run_index_sources(&sources, batch_size, fresh, delay_ms).await
 }
 
+pub async fn run_backfill_projects_cmd(dry_run: bool) -> Result<()> {
+    let home = dirs::home_dir().context("no home directory")?;
+    let config = dirs::config_dir().context("no config directory")?;
+    let paths = default_index_source_paths(&home, &config);
+    let sources = index::IndexSources {
+        claude_projects_dir: &paths.claude_projects,
+        claude_archive_dir: &paths.claude_archive,
+        codex_sessions_dir: &paths.codex_sessions,
+        codex_archive_dir: &paths.codex_archive,
+        pi_sessions_dir: &paths.pi_sessions,
+    };
+    claude_memory::backfill_projects::run_backfill_projects(&sources, dry_run).await
+}
+
 pub async fn run_index_file_cmd(path: &Path, batch_size: usize) -> Result<()> {
     let count = index::index_file(path, batch_size).await?;
     eprintln!("Indexed {} chunks from {}", count, path.display());

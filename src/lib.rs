@@ -1,3 +1,4 @@
+pub mod backfill_projects;
 pub mod chunk;
 pub mod config;
 pub mod daily;
