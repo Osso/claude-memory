@@ -75,6 +75,14 @@ enum Command {
         batch_size: usize,
     },
 
+    /// Index sandbox sessions under each registry root's `.pi-move-*/` trees,
+    /// tagging them with the registry project id
+    IndexSandboxes {
+        /// Batch size for embedding
+        #[arg(long, default_value = "10")]
+        batch_size: usize,
+    },
+
     /// Build local transcript outline PageIndex trees for Claude/Codex sessions
     #[command(name = "transcript-page-index")]
     TranscriptPageIndex {
@@ -152,6 +160,9 @@ fn init_tracing() {
 async fn run_command(command: Command) -> Result<()> {
     match command {
         Command::Index { .. } | Command::IndexFile { .. } => run_indexing_command(command).await,
+        Command::IndexSandboxes { batch_size } => {
+            index::index_sandboxes(batch_size).await.map(|_| ())
+        }
         Command::TranscriptPageIndex { command } => {
             run_transcript_page_index_command(command).await
         }

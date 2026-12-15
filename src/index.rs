@@ -22,6 +22,9 @@ use crate::qdrant_hybrid::{ensure_hybrid_collection_with_vector_size, ensure_key
 #[path = "index_project.rs"]
 mod index_project;
 use index_project::file_project;
+#[path = "index_sandboxes.rs"]
+mod index_sandboxes;
+pub use index_sandboxes::{SandboxSummary, index_sandboxes};
 
 /// Keyword payload field holding the resolved project id.
 pub const PROJECT_FIELD: &str = "project";
