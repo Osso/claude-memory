@@ -61,7 +61,10 @@ command remains. The runtime uses the configured embedding collection; productio
 ```
 
 `deploy.sh` installs the `claude-memory` CLI binary to `~/.cargo/bin/` with
-`cargo install --force --path .`.
+`cargo install --force --path .`, installs the `systemd/` user units, enables
+the index-sandboxes timer, and enables+restarts one `claude-memory-serve@<id>`
+per registry id. `serve --project <id>` and `CLAUDE_MEMORY_SOCKET` client mode
+are specified in docs/specs/prompt-answer-history.md.
 
 The installed interface is the `claude-memory` CLI binary.
 

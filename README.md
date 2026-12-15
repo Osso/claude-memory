@@ -38,7 +38,18 @@ claude-memory transcript-page-index query "query"
 claude-memory enrich "query"
 printf '%s\n' '{"prompt":"query"}' | claude-memory enrich
 claude-memory stats
+
+# Index registry sandbox trees; serve one project's history read-only
+claude-memory index-sandboxes
+claude-memory serve --project pi-rust
+CLAUDE_MEMORY_SOCKET=/srv/pi-projects/pi-rust/.cache/claude-memory/serve.sock \
+  claude-memory search "query"
 ```
+
+`serve --project <id>` answers `search` and `enrich` for one registry project
+on `<root>/.cache/claude-memory/serve.sock`; with `CLAUDE_MEMORY_SOCKET` set,
+`search` and `enrich` use that socket and `index-file` does nothing. See
+[Project socket server](docs/specs/prompt-answer-history.md#project-socket-server).
 
 Claude Code, Codex, and Pi session shutdown integrations automatically run
 `claude-memory index-file <transcript_path>`. Manual `claude-memory index` is
@@ -101,7 +112,10 @@ For a local checkout:
 ```
 
 `deploy.sh` installs the `claude-memory` CLI binary to `~/.cargo/bin/` with
-`cargo install --force --path .`.
+`cargo install --force --path .`. It also installs the `systemd/` user units
+into `~/.config/systemd/user`, enables the `claude-memory-index-sandboxes.timer`,
+and enables and restarts one `claude-memory-serve@<id>.service` per id in
+`/etc/pi-projects/projects`.
 
 The installed interface is the `claude-memory` CLI binary.
 
