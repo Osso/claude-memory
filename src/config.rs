@@ -211,13 +211,24 @@ pub fn qdrant_api_key() -> Result<Option<String>> {
     }
 }
 
-/// Read a key file, trimmed. Errors name the path, never the contents.
+/// The env-file line the Qdrant unit loads via `EnvironmentFile`.
+const QDRANT_API_KEY_VAR: &str = "QDRANT__SERVICE__API_KEY=";
+
+/// Read the `QDRANT__SERVICE__API_KEY=` value from the Qdrant env file.
+/// Errors name the path, never the contents.
 pub fn read_api_key_file(path: &Path) -> Result<String> {
     let raw = std::fs::read_to_string(path)
         .with_context(|| format!("failed to read qdrant.api_key_file {}", path.display()))?;
-    let key = raw.trim();
+    let key = raw
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(QDRANT_API_KEY_VAR))
+        .map(str::trim)
+        .unwrap_or("");
     if key.is_empty() {
-        bail!("qdrant.api_key_file {} is blank", path.display());
+        bail!(
+            "qdrant.api_key_file {} has no non-blank {QDRANT_API_KEY_VAR} line",
+            path.display()
+        );
     }
     Ok(key.to_string())
 }
@@ -583,13 +594,13 @@ mod tests {
     }
 
     #[test]
-    fn api_key_file_is_trimmed_and_blank_or_missing_files_fail_without_contents() {
+    fn api_key_is_read_from_env_line_and_blank_or_missing_files_fail_without_contents() {
         let dir = std::env::temp_dir().join(format!("cm-key-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let key = dir.join("key");
-        std::fs::write(&key, "  secret-value\n").unwrap();
+        std::fs::write(&key, "# qdrant\nQDRANT__SERVICE__API_KEY= secret-value\n").unwrap();
         let blank = dir.join("blank");
-        std::fs::write(&blank, " \n").unwrap();
+        std::fs::write(&blank, "QDRANT__SERVICE__API_KEY=\n").unwrap();
 
         let read = read_api_key_file(&key).unwrap();
         let blank_error = format!("{:#}", read_api_key_file(&blank).unwrap_err());
@@ -597,7 +608,8 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
 
         assert_eq!(read, "secret-value");
-        assert!(blank_error.contains("is blank"), "{blank_error}");
+        assert!(blank_error.contains("no non-blank"), "{blank_error}");
+        assert!(!blank_error.contains("secret"));
         assert!(missing_error.contains("failed to read qdrant.api_key_file"));
     }
 
