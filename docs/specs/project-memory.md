@@ -4,7 +4,7 @@ Per-project session memory for Pi project sandboxes on agent-server. Qdrant is c
 
 ## Qdrant access and projects
 
-- [x] Build every Qdrant client (production and live-Qdrant tests) through one function that sends the key from optional `[qdrant] api_key_file` (trimmed; unreadable or blank files fail; the value is never logged). Without the setting, no key is sent.
+- [x] Build every Qdrant client (production and live-Qdrant tests) through one function that sends the key from optional `[qdrant] api_key_file`, an env file whose `QDRANT__SERVICE__API_KEY=` line holds the key (the same file is the Qdrant unit's `EnvironmentFile`; an unreadable file or a missing or blank line fails; the value is never logged). Without the setting, no key is sent.
 - [x] Resolve a `project` id from optional `[projects]`: `registry` lines `<id> <uid> <root>` (each root is a plain prefix for `<id>`) and `[projects.prefixes]` lists. A plain prefix matches the directory or its children; a trailing `*` is a raw string prefix; the longest match wins; no match means no project.
 - [x] Match Claude project directory names and archive name prefixes against prefixes encoded like Claude Code (every non-alphanumeric character becomes `-`).
 - [x] Store keyword payload `project` only when resolved: Pi from the session header `cwd`, Codex from `session_meta` `cwd`, Claude live sessions from their project directory, Claude archives from the file-name prefix. Writers create the `project` keyword index when missing.
