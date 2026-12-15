@@ -1,0 +1,9 @@
+[Unit]
+Description=claude-memory: index registry sandbox session trees
+After=qdrant.service
+
+[Service]
+Type=oneshot
+ExecStart=%h/.cargo/bin/claude-memory index-sandboxes
+Nice=19
+IOSchedulingClass=idle

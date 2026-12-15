@@ -1,0 +1,12 @@
+[Unit]
+Description=claude-memory read-only search/enrich socket for project %i
+After=qdrant.service
+
+[Service]
+Type=simple
+ExecStart=%h/.cargo/bin/claude-memory serve --project %i
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
