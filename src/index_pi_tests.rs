@@ -1,12 +1,11 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use qdrant_client::Qdrant;
 use tokio::sync::Mutex;
 
 use super::index_tests::start_embedding_server;
 use super::{
-    IndexFile, IndexFileSource, IndexSources, IndexState, QDRANT_URL, collect_index_files,
+    IndexFile, IndexFileSource, IndexSources, IndexState, collect_index_files, connect_qdrant,
     extract_single_file_history, get_existing_hashes, index_discovered_files,
     search_prompt_and_answer_sources_with,
 };
@@ -147,7 +146,7 @@ async fn compressed_pi_fixture_is_searchable_as_session() {
     let path = root.join(format!("{SESSION_ID}.jsonl.zst"));
     write_compressed(&path, TRANSCRIPT);
     let collection = format!("test-pi-compressed-{}", uuid::Uuid::new_v4());
-    let client = Qdrant::from_url(QDRANT_URL).build().unwrap();
+    let client = connect_qdrant().unwrap();
     ensure_hybrid_collection(&client, &collection)
         .await
         .unwrap();
@@ -183,7 +182,7 @@ async fn compressed_pi_rename_retains_search_results_without_duplicates_after_re
     let plain = root.join(format!("{SESSION_ID}.jsonl"));
     std::fs::write(&plain, TRANSCRIPT).unwrap();
     let collection = format!("test-pi-rename-{}", uuid::Uuid::new_v4());
-    let client = Qdrant::from_url(QDRANT_URL).build().unwrap();
+    let client = connect_qdrant().unwrap();
     ensure_hybrid_collection(&client, &collection)
         .await
         .unwrap();
@@ -203,7 +202,7 @@ async fn compressed_pi_rename_retains_search_results_without_duplicates_after_re
     std::fs::remove_file(&plain).unwrap();
     write_compressed(&root.join(format!("{SESSION_ID}.jsonl.zst")), TRANSCRIPT);
 
-    let client = Qdrant::from_url(QDRANT_URL).build().unwrap();
+    let client = connect_qdrant().unwrap();
     let persisted_hashes = get_existing_hashes(&client, &collection).await.unwrap();
     let hash_count = persisted_hashes.len();
     let restarted = IndexState {

@@ -17,10 +17,10 @@ use crate::chunk::Chunk;
 use crate::embed::Embedder;
 use crate::extract::{HistoryType, IndexedChunk};
 use crate::index::{
-    IndexFileFormat, IndexFileSource, IndexSources, QDRANT_URL, build_search_results,
-    collect_index_files, extract_single_file_history, filter_new, get_string,
-    global_history_filter, history_filter, history_filter_for_sessions, history_hash,
-    query_matching_session_ids, search_prompt_and_answer_sources_with,
+    IndexFileFormat, IndexFileSource, IndexSources, build_search_results, collect_index_files,
+    connect_qdrant, extract_single_file_history, filter_new, get_string, global_history_filter,
+    history_filter, history_filter_for_sessions, history_hash, query_matching_session_ids,
+    search_prompt_and_answer_sources_with,
 };
 use crate::qdrant_hybrid::{VECTOR_SIZE, build_named_vectors, ensure_hybrid_collection};
 
@@ -392,7 +392,7 @@ async fn respond_to_embedding_request(mut stream: TcpStream) {
 #[tokio::test]
 async fn prompt_and_answer_searches_share_one_query_embedding() {
     let collection = format!("test-paired-history-search-{}", uuid::Uuid::new_v4());
-    let client = Qdrant::from_url(QDRANT_URL).build().unwrap();
+    let client = connect_qdrant().unwrap();
     ensure_hybrid_collection(&client, &collection)
         .await
         .unwrap();
@@ -435,7 +435,7 @@ async fn prompt_and_answer_searches_share_one_query_embedding() {
 #[tokio::test]
 async fn qdrant_history_filters_isolate_type_and_source() {
     let collection = format!("test-session-history-{}", uuid::Uuid::new_v4());
-    let client = Qdrant::from_url(QDRANT_URL).build().unwrap();
+    let client = connect_qdrant().unwrap();
     ensure_hybrid_collection(&client, &collection)
         .await
         .unwrap();
@@ -538,7 +538,7 @@ async fn query_history_sources(
 #[tokio::test]
 async fn qdrant_session_substring_filter_applies_before_global_limit() {
     let collection = format!("test-session-filter-{}", uuid::Uuid::new_v4());
-    let client = Qdrant::from_url(QDRANT_URL).build().unwrap();
+    let client = connect_qdrant().unwrap();
     ensure_hybrid_collection(&client, &collection)
         .await
         .unwrap();

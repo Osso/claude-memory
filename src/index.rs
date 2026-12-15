@@ -41,6 +41,16 @@ pub(crate) use search_results::{build_search_results, get_string};
 
 pub const QDRANT_URL: &str = "http://localhost:6334";
 
+/// Build a Qdrant client, sending the configured API key. Every client
+/// (production and live-Qdrant tests) must be built here.
+pub fn connect_qdrant() -> Result<Qdrant> {
+    let mut builder = Qdrant::from_url(QDRANT_URL);
+    if let Some(key) = crate::config::qdrant_api_key()? {
+        builder = builder.api_key(key);
+    }
+    builder.build().context("failed to connect to Qdrant")
+}
+
 #[derive(Serialize)]
 pub struct SearchResult {
     #[serde(rename = "type")]
@@ -264,9 +274,7 @@ async fn init_index_state(batch_size: usize, fresh: bool, delay_ms: u64) -> Resu
 }
 
 async fn connect_history_collection() -> Result<(Qdrant, String)> {
-    let client = Qdrant::from_url(QDRANT_URL)
-        .build()
-        .context("failed to connect to Qdrant")?;
+    let client = connect_qdrant()?;
     let embedding = embedding_config()?;
 
     ensure_hybrid_collection_with_vector_size(
@@ -642,9 +650,7 @@ pub async fn index_file(path: &Path, batch_size: usize) -> Result<usize> {
 
 /// Show collection statistics.
 pub async fn show_stats() -> Result<()> {
-    let client = Qdrant::from_url(QDRANT_URL)
-        .build()
-        .context("failed to connect to Qdrant")?;
+    let client = connect_qdrant()?;
     let embedding = embedding_config()?;
 
     if let Ok(info) = client.collection_info(&embedding.collection).await {

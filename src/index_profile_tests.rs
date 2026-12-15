@@ -7,7 +7,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 
-use super::{IndexState, QDRANT_URL, index_new_chunks};
+use super::{IndexState, connect_qdrant, index_new_chunks};
 use crate::chunk::Chunk;
 use crate::embed::Embedder;
 use crate::extract::{HistoryType, IndexedChunk};
@@ -78,7 +78,7 @@ async fn collection_point_count(client: &Qdrant, collection: &str) -> u64 {
 async fn indexing_writes_only_the_configured_collection() {
     let selected = format!("test-selected-index-{}", uuid::Uuid::new_v4());
     let untouched = format!("test-untouched-index-{}", uuid::Uuid::new_v4());
-    let client = Qdrant::from_url(QDRANT_URL).build().unwrap();
+    let client = connect_qdrant().unwrap();
     ensure_hybrid_collection(&client, &selected).await.unwrap();
     ensure_hybrid_collection(&client, &untouched).await.unwrap();
     let (url, server) = start_embedding_server("200 OK").await;
@@ -108,7 +108,7 @@ async fn indexing_writes_only_the_configured_collection() {
 #[tokio::test]
 async fn indexing_stops_when_an_embedding_batch_fails() {
     let collection = format!("test-failed-index-{}", uuid::Uuid::new_v4());
-    let client = Qdrant::from_url(QDRANT_URL).build().unwrap();
+    let client = connect_qdrant().unwrap();
     ensure_hybrid_collection(&client, &collection)
         .await
         .unwrap();
@@ -136,7 +136,7 @@ async fn indexing_stops_when_an_embedding_batch_fails() {
 #[tokio::test]
 async fn qdrant_collection_uses_requested_dense_dimension() {
     let collection = format!("test-vector-size-{}", uuid::Uuid::new_v4());
-    let client = Qdrant::from_url(QDRANT_URL).build().unwrap();
+    let client = connect_qdrant().unwrap();
     ensure_hybrid_collection_with_vector_size(&client, &collection, 4)
         .await
         .unwrap();
@@ -156,7 +156,7 @@ async fn qdrant_collection_uses_requested_dense_dimension() {
 #[tokio::test]
 async fn qdrant_collection_rejects_dense_dimension_mismatch_without_recreating() {
     let collection = format!("test-vector-mismatch-{}", uuid::Uuid::new_v4());
-    let client = Qdrant::from_url(QDRANT_URL).build().unwrap();
+    let client = connect_qdrant().unwrap();
     ensure_hybrid_collection_with_vector_size(&client, &collection, 4)
         .await
         .unwrap();

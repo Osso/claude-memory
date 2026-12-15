@@ -197,7 +197,7 @@ fn fixture_prompt(n: usize) -> IndexedChunk {
 
 #[tokio::test]
 async fn file_lookup_returns_only_existing_candidates_across_batches() {
-    let client = Qdrant::from_url(super::QDRANT_URL).build().unwrap();
+    let client = super::connect_qdrant().unwrap();
     let collection = format!("test-file-lookup-{}", Uuid::new_v4());
     crate::qdrant_hybrid::ensure_hybrid_collection_with_vector_size(&client, &collection, 4)
         .await

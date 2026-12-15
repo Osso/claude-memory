@@ -1,4 +1,6 @@
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 const EMBEDDING_BACKEND_ENV: &str = "CLAUDE_MEMORY_EMBEDDING_BACKEND";
@@ -189,6 +191,91 @@ pub struct Config {
     pub search: SearchConfig,
     embedding: Option<EmbeddingConfig>,
     embedding_error: Option<String>,
+    qdrant_api_key_file: std::result::Result<Option<PathBuf>, String>,
+    projects: std::result::Result<ProjectsConfig, String>,
+}
+
+/// `[projects]`: optional registry file plus per-project cwd prefixes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProjectsConfig {
+    pub registry: Option<PathBuf>,
+    pub prefixes: BTreeMap<String, Vec<String>>,
+}
+
+/// The Qdrant API key from `[qdrant] api_key_file`; `None` when not configured.
+pub fn qdrant_api_key() -> Result<Option<String>> {
+    match &load().qdrant_api_key_file {
+        Err(error) => bail!("{error}"),
+        Ok(None) => Ok(None),
+        Ok(Some(path)) => read_api_key_file(path).map(Some),
+    }
+}
+
+/// Read a key file, trimmed. Errors name the path, never the contents.
+pub fn read_api_key_file(path: &Path) -> Result<String> {
+    let raw = std::fs::read_to_string(path)
+        .with_context(|| format!("failed to read qdrant.api_key_file {}", path.display()))?;
+    let key = raw.trim();
+    if key.is_empty() {
+        bail!("qdrant.api_key_file {} is blank", path.display());
+    }
+    Ok(key.to_string())
+}
+
+pub fn projects_config() -> Result<ProjectsConfig> {
+    load()
+        .projects
+        .clone()
+        .map_err(|error| anyhow::anyhow!("{error}"))
+}
+
+fn parse_qdrant_config(table: &toml::Table) -> Result<Option<PathBuf>> {
+    let Some(section) = optional_section(table, "qdrant")? else {
+        return Ok(None);
+    };
+    section
+        .get("api_key_file")
+        .map(|value| parse_file_string(value, "qdrant.api_key_file").map(PathBuf::from))
+        .transpose()
+}
+
+fn parse_projects_config(table: &toml::Table) -> Result<ProjectsConfig> {
+    let Some(section) = optional_section(table, "projects")? else {
+        return Ok(ProjectsConfig::default());
+    };
+    let registry = section
+        .get("registry")
+        .map(|value| parse_file_string(value, "projects.registry").map(PathBuf::from))
+        .transpose()?;
+    let mut prefixes = BTreeMap::new();
+    if let Some(value) = section.get("prefixes") {
+        let table = value
+            .as_table()
+            .context("invalid [projects.prefixes]: expected a table")?;
+        for (project, list) in table {
+            let key = format!("projects.prefixes.{project}");
+            let list = list
+                .as_array()
+                .with_context(|| format!("invalid {key}: expected an array of strings"))?;
+            let values = list
+                .iter()
+                .map(|value| parse_file_string(value, &key))
+                .collect::<Result<Vec<_>>>()?;
+            prefixes.insert(project.clone(), values);
+        }
+    }
+    Ok(ProjectsConfig { registry, prefixes })
+}
+
+fn optional_section<'a>(table: &'a toml::Table, name: &str) -> Result<Option<&'a toml::Table>> {
+    table
+        .get(name)
+        .map(|value| {
+            value
+                .as_table()
+                .with_context(|| format!("invalid [{name}]: expected a table"))
+        })
+        .transpose()
 }
 
 #[derive(Debug)]
@@ -202,6 +289,8 @@ impl Default for Config {
             search: SearchConfig { enabled: false },
             embedding: None,
             embedding_error: None,
+            qdrant_api_key_file: Ok(None),
+            projects: Ok(ProjectsConfig::default()),
         }
     }
 }
@@ -231,27 +320,25 @@ fn load_inner() -> Config {
 }
 
 fn parse_config(raw: &str) -> Config {
-    match toml::from_str::<toml::Table>(raw) {
-        Ok(table) => match parse_embedding_config(&table) {
-            Ok(embedding) => Config {
-                search: SearchConfig {
-                    enabled: table_enabled(&table, "search"),
-                },
-                embedding,
-                embedding_error: None,
-            },
-            Err(error) => Config {
-                search: SearchConfig {
-                    enabled: table_enabled(&table, "search"),
-                },
-                embedding: None,
-                embedding_error: Some(format!("{error:#}")),
-            },
-        },
+    let table = match toml::from_str::<toml::Table>(raw) {
+        Ok(table) => table,
         Err(e) => {
             log_warn(&format!("config parse error: {e}"));
-            Config::default()
+            return Config::default();
         }
+    };
+    let (embedding, embedding_error) = match parse_embedding_config(&table) {
+        Ok(embedding) => (embedding, None),
+        Err(error) => (None, Some(format!("{error:#}"))),
+    };
+    Config {
+        search: SearchConfig {
+            enabled: table_enabled(&table, "search"),
+        },
+        embedding,
+        embedding_error,
+        qdrant_api_key_file: parse_qdrant_config(&table).map_err(|error| format!("{error:#}")),
+        projects: parse_projects_config(&table).map_err(|error| format!("{error:#}")),
     }
 }
 
@@ -461,6 +548,57 @@ mod tests {
                 .unwrap_err();
 
         assert!(format!("{error:#}").contains("CLAUDE_MEMORY_COLLECTION"));
+    }
+
+    #[test]
+    fn qdrant_and_projects_sections_parse() {
+        let config = parse_config(
+            "[qdrant]\napi_key_file = \"/k\"\n[projects]\nregistry = \"/r\"\n[projects.prefixes]\npi-rust = [\"/a\", \"/b-*\"]",
+        );
+
+        assert_eq!(config.qdrant_api_key_file, Ok(Some(PathBuf::from("/k"))));
+        let projects = config.projects.unwrap();
+        assert_eq!(projects.registry, Some(PathBuf::from("/r")));
+        assert_eq!(projects.prefixes["pi-rust"], vec!["/a", "/b-*"]);
+    }
+
+    #[test]
+    fn absent_qdrant_and_projects_sections_mean_no_key_and_no_prefixes() {
+        let config = parse_config("[search]\nenabled = true");
+
+        assert_eq!(config.qdrant_api_key_file, Ok(None));
+        assert_eq!(config.projects, Ok(ProjectsConfig::default()));
+    }
+
+    #[test]
+    fn invalid_project_prefixes_are_reported() {
+        let config = parse_config("[projects.prefixes]\npi-rust = \"/a\"");
+
+        assert!(
+            config
+                .projects
+                .unwrap_err()
+                .contains("projects.prefixes.pi-rust")
+        );
+    }
+
+    #[test]
+    fn api_key_file_is_trimmed_and_blank_or_missing_files_fail_without_contents() {
+        let dir = std::env::temp_dir().join(format!("cm-key-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = dir.join("key");
+        std::fs::write(&key, "  secret-value\n").unwrap();
+        let blank = dir.join("blank");
+        std::fs::write(&blank, " \n").unwrap();
+
+        let read = read_api_key_file(&key).unwrap();
+        let blank_error = format!("{:#}", read_api_key_file(&blank).unwrap_err());
+        let missing_error = format!("{:#}", read_api_key_file(&dir.join("missing")).unwrap_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(read, "secret-value");
+        assert!(blank_error.contains("is blank"), "{blank_error}");
+        assert!(missing_error.contains("failed to read qdrant.api_key_file"));
     }
 
     #[test]

@@ -6,8 +6,8 @@ use qdrant_client::qdrant::{
 };
 use std::collections::BTreeSet;
 
+use super::SearchResult;
 use super::search_results::build_search_results;
-use super::{QDRANT_URL, SearchResult};
 use crate::config::{self, EmbeddingConfig, embedding_config};
 use crate::embed::Embedder;
 use crate::extract::HistoryType;
@@ -195,9 +195,7 @@ async fn search_collection<'a>(
 }
 
 async fn connect_configured_history_collection() -> Result<(Qdrant, EmbeddingConfig)> {
-    let client = Qdrant::from_url(QDRANT_URL)
-        .build()
-        .context("failed to connect to Qdrant")?;
+    let client = super::connect_qdrant()?;
     let embedding = embedding_config()?;
     ensure_hybrid_collection_with_vector_size(
         &client,
