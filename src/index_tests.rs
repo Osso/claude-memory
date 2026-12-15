@@ -728,3 +728,23 @@ fn build_search_results_empty_payload_graceful() {
 fn build_search_results_empty_input() {
     assert!(build_search_results(vec![]).is_empty());
 }
+
+#[tokio::test]
+async fn stats_reports_auth_errors_instead_of_not_found() {
+    let rejected = Qdrant::from_url(super::QDRANT_URL)
+        .api_key("wrong-key")
+        .build()
+        .unwrap();
+    let missing = format!("test-stats-missing-{}", uuid::Uuid::new_v4());
+
+    let auth_error = super::stats_line(&rejected, &missing).await.unwrap_err();
+    let not_found = super::stats_line(&connect_qdrant().unwrap(), &missing)
+        .await
+        .unwrap();
+
+    assert!(
+        format!("{auth_error:#}").contains(&format!("failed to check collection {missing}")),
+        "{auth_error:#}"
+    );
+    assert_eq!(not_found, format!("Session history ({missing}): not found"));
+}

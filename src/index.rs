@@ -529,21 +529,28 @@ async fn index_file_chunks(state: &IndexState, chunks: &[IndexedChunk]) -> Resul
 pub async fn show_stats() -> Result<()> {
     let client = connect_qdrant()?;
     let embedding = embedding_config()?;
-
-    if let Ok(info) = client.collection_info(&embedding.collection).await {
-        let points = info
-            .result
-            .and_then(|result| result.points_count)
-            .unwrap_or(0);
-        println!(
-            "Session history ({}): {} points",
-            embedding.collection, points
-        );
-    } else {
-        println!("Session history ({}): not found", embedding.collection);
-    }
-
+    println!("{}", stats_line(&client, &embedding.collection).await?);
     Ok(())
+}
+
+/// One stats line; connection and auth errors are errors, not "not found".
+async fn stats_line(client: &Qdrant, collection: &str) -> Result<String> {
+    let exists = client
+        .collection_exists(collection)
+        .await
+        .with_context(|| format!("failed to check collection {collection}"))?;
+    if !exists {
+        return Ok(format!("Session history ({collection}): not found"));
+    }
+    let info = client
+        .collection_info(collection)
+        .await
+        .with_context(|| format!("failed to read collection {collection}"))?;
+    let points = info
+        .result
+        .and_then(|result| result.points_count)
+        .unwrap_or(0);
+    Ok(format!("Session history ({collection}): {points} points"))
 }
 
 #[cfg(test)]
