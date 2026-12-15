@@ -100,32 +100,6 @@ struct IndexState {
     collection: String,
 }
 
-/// Run the indexing process with streaming (low memory).
-pub async fn run_index(
-    archive_dir: &Path,
-    projects_dir: &Path,
-    batch_size: usize,
-    fresh: bool,
-    delay_ms: u64,
-) -> Result<()> {
-    let state = init_index_state(batch_size, fresh, delay_ms).await?;
-
-    let jsonls = collect_jsonl_files(projects_dir);
-    let archives = collect_archive_files(archive_dir);
-
-    eprintln!("\n=== Indexing session prompts (user messages) ===");
-    let prompts_indexed = index_all_prompts(&state, projects_dir, &jsonls, &archives).await?;
-
-    eprintln!("\n=== Indexing answers (assistant responses) ===");
-    let answers_indexed = index_all_answers(&state, projects_dir, &jsonls, &archives).await?;
-
-    eprintln!(
-        "\nDone! Prompts indexed: {}, Answers indexed: {}",
-        prompts_indexed, answers_indexed
-    );
-    Ok(())
-}
-
 /// Index all configured Claude, Codex, and Pi session sources.
 pub async fn run_index_sources(
     sources: &IndexSources<'_>,
@@ -313,43 +287,6 @@ fn build_index_state(
     }
 }
 
-fn collect_jsonl_files(projects_dir: &Path) -> Vec<walkdir::DirEntry> {
-    if !projects_dir.exists() {
-        return vec![];
-    }
-    WalkDir::new(projects_dir)
-        .into_iter()
-        .filter_map(|e| e.ok())
-        .filter(|e| {
-            e.path()
-                .extension()
-                .map(|ext| ext == "jsonl")
-                .unwrap_or(false)
-                && e.path()
-                    .file_name()
-                    .map(|f| f != "sessions-index.json")
-                    .unwrap_or(true)
-        })
-        .collect()
-}
-
-fn collect_archive_files(archive_dir: &Path) -> Vec<std::fs::DirEntry> {
-    if !archive_dir.exists() {
-        return vec![];
-    }
-    std::fs::read_dir(archive_dir)
-        .into_iter()
-        .flatten()
-        .filter_map(|e| e.ok())
-        .filter(|e| {
-            e.path()
-                .file_name()
-                .map(|f| f.to_string_lossy().ends_with(".jsonl.zst"))
-                .unwrap_or(false)
-        })
-        .collect()
-}
-
 async fn index_discovered_files(
     state: &IndexState,
     sources: &IndexSources<'_>,
@@ -451,103 +388,8 @@ fn extract_codex_jsonl_history(
     }
 }
 
-async fn index_all_prompts(
-    state: &IndexState,
-    projects_dir: &Path,
-    jsonls: &[walkdir::DirEntry],
-    archives: &[std::fs::DirEntry],
-) -> Result<usize> {
-    index_history(state, projects_dir, jsonls, archives, HistoryType::Prompt).await
-}
-
-async fn index_all_answers(
-    state: &IndexState,
-    projects_dir: &Path,
-    jsonls: &[walkdir::DirEntry],
-    archives: &[std::fs::DirEntry],
-) -> Result<usize> {
-    index_history(state, projects_dir, jsonls, archives, HistoryType::Answer).await
-}
-
-async fn index_history(
-    state: &IndexState,
-    projects_dir: &Path,
-    jsonls: &[walkdir::DirEntry],
-    archives: &[std::fs::DirEntry],
-    history_type: HistoryType,
-) -> Result<usize> {
-    let session_paths: Vec<_> = jsonls
-        .iter()
-        .map(|entry| entry.path().to_path_buf())
-        .collect();
-    let archive_paths: Vec<_> = archives.iter().map(std::fs::DirEntry::path).collect();
-    let kind = history_type.as_str();
-
-    let indexed_sessions =
-        index_history_paths(state, &session_paths, "Sessions", kind, 0, |path| {
-            extract_session_history(path, projects_dir, history_type)
-        })
-        .await?;
-    let indexed_archives = index_history_paths(
-        state,
-        &archive_paths,
-        "Archives",
-        kind,
-        indexed_sessions,
-        |path| extract_archive_history(path, history_type),
-    )
-    .await?;
-    Ok(indexed_sessions + indexed_archives)
-}
-
-async fn index_history_paths<F>(
-    state: &IndexState,
-    paths: &[std::path::PathBuf],
-    label: &str,
-    kind: &str,
-    base_indexed: usize,
-    extract: F,
-) -> Result<usize>
-where
-    F: Fn(&Path) -> Result<Vec<IndexedChunk>>,
-{
-    let mut indexed = 0;
-    eprintln!(
-        "Processing {} {} ({kind})...",
-        paths.len(),
-        label.to_lowercase()
-    );
-    for (position, path) in paths.iter().enumerate() {
-        match extract(path) {
-            Ok(chunks) => indexed += index_new_chunks(state, &chunks).await?,
-            Err(error) => tracing::warn!("Failed to extract {}: {}", path.display(), error),
-        }
-        report_index_progress(label, position, paths.len(), base_indexed + indexed);
-    }
-    eprintln!();
-    Ok(indexed)
-}
-
 fn report_index_progress(label: &str, position: usize, total: usize, indexed: usize) {
     eprint!("\r  {label}: {}/{total} (indexed: {indexed})", position + 1);
-}
-
-fn extract_session_history(
-    path: &Path,
-    projects_dir: &Path,
-    history_type: HistoryType,
-) -> Result<Vec<IndexedChunk>> {
-    match history_type {
-        HistoryType::Prompt => extract_jsonl(path, projects_dir),
-        HistoryType::Answer => extract_jsonl_answers(path, projects_dir),
-    }
-}
-
-fn extract_archive_history(path: &Path, history_type: HistoryType) -> Result<Vec<IndexedChunk>> {
-    match history_type {
-        HistoryType::Prompt => extract_zst(path),
-        HistoryType::Answer => extract_zst_answers(path),
-    }
 }
 
 /// Filter and index new chunks, returning the count indexed.
