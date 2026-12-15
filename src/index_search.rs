@@ -11,7 +11,7 @@ use super::search_results::build_search_results;
 use crate::config::{self, EmbeddingConfig, embedding_config};
 use crate::embed::Embedder;
 use crate::extract::HistoryType;
-use crate::qdrant_hybrid::ensure_hybrid_collection_with_vector_size;
+use crate::qdrant_hybrid::require_collection;
 
 const SESSION_ID_PAGE_SIZE: u32 = 1000;
 
@@ -67,6 +67,7 @@ pub(crate) async fn search_prompt_and_answer_sources_with(
         Some(HistoryType::Prompt),
         sources,
         &[],
+        None,
     );
     let answer_search = history_search(
         collection,
@@ -75,6 +76,7 @@ pub(crate) async fn search_prompt_and_answer_sources_with(
         Some(HistoryType::Answer),
         sources,
         &[],
+        None,
     );
     let (prompts, answers) = tokio::join!(
         client.search_points(prompt_search),
@@ -91,13 +93,15 @@ pub(crate) async fn search_prompt_and_answer_sources_with(
 }
 
 /// Search prompts and answers in one globally ranked query.
+/// `project` restricts results to points with that `project` payload.
 pub async fn search_all(
     query: &str,
     limit: usize,
     source: Option<&str>,
     session: Option<&str>,
+    project: Option<&str>,
 ) -> Result<Vec<SearchResult>> {
-    search_collection(query, limit, source, None, session).await
+    search_collection(query, limit, source, None, session, project).await
 }
 
 /// Search user prompts from session history.
@@ -106,8 +110,17 @@ pub async fn search_prompts(
     limit: usize,
     source: Option<&str>,
     session: Option<&str>,
+    project: Option<&str>,
 ) -> Result<Vec<SearchResult>> {
-    search_collection(query, limit, source, Some(HistoryType::Prompt), session).await
+    search_collection(
+        query,
+        limit,
+        source,
+        Some(HistoryType::Prompt),
+        session,
+        project,
+    )
+    .await
 }
 
 /// Search answers (assistant responses).
@@ -116,8 +129,17 @@ pub async fn search_answers(
     limit: usize,
     source: Option<&str>,
     session: Option<&str>,
+    project: Option<&str>,
 ) -> Result<Vec<SearchResult>> {
-    search_collection(query, limit, source, Some(HistoryType::Answer), session).await
+    search_collection(
+        query,
+        limit,
+        source,
+        Some(HistoryType::Answer),
+        session,
+        project,
+    )
+    .await
 }
 
 pub async fn search_prompt_sources(
@@ -148,6 +170,7 @@ async fn search_sources(
         sources.iter().copied(),
         Some(history_type),
         None,
+        None,
     )
     .await
 }
@@ -158,6 +181,7 @@ async fn search_collection<'a>(
     sources: impl IntoIterator<Item = &'a str>,
     history_type: Option<HistoryType>,
     session: Option<&str>,
+    project: Option<&str>,
 ) -> Result<Vec<SearchResult>> {
     if !config::search_enabled() {
         return Ok(Vec::new());
@@ -165,14 +189,20 @@ async fn search_collection<'a>(
 
     let (client, embedding) = connect_configured_history_collection().await?;
     let sources: Vec<&str> = sources.into_iter().collect();
-    let session_ids = query_session_ids_for_filter(
-        &client,
-        &embedding.collection,
-        history_type,
-        &sources,
-        session,
-    )
-    .await?;
+    let session_ids = match session {
+        Some(substring) => {
+            query_matching_session_ids(
+                &client,
+                &embedding.collection,
+                history_type,
+                &sources,
+                project,
+                substring,
+            )
+            .await?
+        }
+        None => Vec::new(),
+    };
     if session.is_some() && session_ids.is_empty() {
         return Ok(Vec::new());
     }
@@ -186,6 +216,7 @@ async fn search_collection<'a>(
         history_type,
         &sources,
         &session_ids,
+        project,
     );
     let results = client
         .search_points(search)
@@ -194,29 +225,12 @@ async fn search_collection<'a>(
     Ok(build_search_results(results.result))
 }
 
+/// Read-only: fails when the configured collection is missing instead of creating it.
 async fn connect_configured_history_collection() -> Result<(Qdrant, EmbeddingConfig)> {
     let client = super::connect_qdrant()?;
     let embedding = embedding_config()?;
-    ensure_hybrid_collection_with_vector_size(
-        &client,
-        &embedding.collection,
-        embedding.vector_size,
-    )
-    .await?;
+    require_collection(&client, &embedding.collection).await?;
     Ok((client, embedding))
-}
-
-async fn query_session_ids_for_filter(
-    client: &Qdrant,
-    collection: &str,
-    history_type: Option<HistoryType>,
-    sources: &[&str],
-    session: Option<&str>,
-) -> Result<Vec<String>> {
-    let Some(substring) = session else {
-        return Ok(Vec::new());
-    };
-    query_matching_session_ids(client, collection, history_type, sources, substring).await
 }
 
 fn history_search(
@@ -226,6 +240,7 @@ fn history_search(
     history_type: Option<HistoryType>,
     sources: &[&str],
     session_ids: &[String],
+    project: Option<&str>,
 ) -> SearchPointsBuilder {
     SearchPointsBuilder::new(collection, query_vec, limit as u64)
         .vector_name("dense")
@@ -234,28 +249,34 @@ fn history_search(
             history_type,
             sources,
             session_ids,
+            project,
         ))
 }
 
 pub fn history_filter(history_type: HistoryType, sources: &[&str]) -> Filter {
-    history_filter_for_sessions(Some(history_type), sources, &[])
+    history_filter_for_sessions(Some(history_type), sources, &[], None)
 }
 
 pub fn global_history_filter(sources: &[&str]) -> Filter {
-    history_filter_for_sessions(None, sources, &[])
+    history_filter_for_sessions(None, sources, &[], None)
 }
 
+/// History filter; `project` restricts points to that `project` payload value.
 pub(crate) fn history_filter_for_sessions(
     history_type: Option<HistoryType>,
     sources: &[&str],
     session_ids: &[String],
+    project: Option<&str>,
 ) -> Filter {
     let type_condition = history_type
         .map(|history_type| Condition::matches("type", history_type.as_str().to_string()));
+    let project_condition =
+        project.map(|project| Condition::matches(super::PROJECT_FIELD, project.to_string()));
     let must: Vec<Condition> = type_condition
         .into_iter()
         .chain(sources_condition(sources))
         .chain(session_condition(session_ids))
+        .chain(project_condition)
         .collect();
     Filter::must(must)
 }
@@ -265,9 +286,10 @@ pub(crate) async fn query_matching_session_ids(
     collection: &str,
     history_type: Option<HistoryType>,
     sources: &[&str],
+    project: Option<&str>,
     substring: &str,
 ) -> Result<Vec<String>> {
-    let filter = history_filter_for_sessions(history_type, sources, &[]);
+    let filter = history_filter_for_sessions(history_type, sources, &[], project);
     let mut matches = BTreeSet::new();
     let mut offset = None;
 

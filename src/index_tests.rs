@@ -550,6 +550,7 @@ async fn qdrant_session_substring_filter_applies_before_global_limit() {
             HistoryType::Prompt,
             "session",
             "unrelated-session",
+            "alpha",
             dense_vector(1.0, 0.0),
         ),
         history_point_with_session(
@@ -557,6 +558,7 @@ async fn qdrant_session_substring_filter_applies_before_global_limit() {
             HistoryType::Prompt,
             "session",
             "prefix-019fe2f2-suffix",
+            "alpha",
             dense_vector(0.8, 0.6),
         ),
         history_point_with_session(
@@ -564,6 +566,7 @@ async fn qdrant_session_substring_filter_applies_before_global_limit() {
             HistoryType::Answer,
             "archive",
             "other-e2f2-tail",
+            "beta",
             dense_vector(0.6, 0.8),
         ),
     ];
@@ -572,11 +575,20 @@ async fn qdrant_session_substring_filter_applies_before_global_limit() {
         .await
         .unwrap();
 
-    let sessions = query_matching_session_ids(&client, &collection, None, &[], "e2f2")
+    let sessions = query_matching_session_ids(&client, &collection, None, &[], None, "e2f2")
         .await
         .unwrap();
-    let results = query_session_filtered_history(&client, &collection, &sessions, 1).await;
+    let results = query_session_filtered_history(&client, &collection, &sessions, None, 1).await;
+    let alpha_sessions =
+        query_matching_session_ids(&client, &collection, None, &[], Some("alpha"), "e2f2")
+            .await
+            .unwrap();
+    let beta_results =
+        query_session_filtered_history(&client, &collection, &[], Some("beta"), 3).await;
     client.delete_collection(&collection).await.unwrap();
+
+    assert_eq!(alpha_sessions, vec!["prefix-019fe2f2-suffix".to_string()]);
+    assert_eq!(beta_results, vec!["other-e2f2-tail"]);
 
     assert_eq!(
         sessions,
@@ -593,6 +605,7 @@ fn history_point_with_session(
     history_type: HistoryType,
     source: &str,
     session_id: &str,
+    project: &str,
     embedding: Vec<f32>,
 ) -> PointStruct {
     let text = format!("{} {source} {session_id}", history_type.as_str());
@@ -602,6 +615,7 @@ fn history_point_with_session(
         ("source".to_string(), str_value(source)),
         ("path".to_string(), str_value("fixture.jsonl")),
         ("session_id".to_string(), str_value(session_id)),
+        ("project".to_string(), str_value(project)),
         (
             "hash".to_string(),
             str_value(&format!("{}:{id}", history_type.as_str())),
@@ -622,12 +636,13 @@ async fn query_session_filtered_history(
     client: &Qdrant,
     collection: &str,
     session_ids: &[String],
+    project: Option<&str>,
     limit: u64,
 ) -> Vec<String> {
     let search = SearchPointsBuilder::new(collection, dense_vector(1.0, 0.0), limit)
         .vector_name("dense")
         .with_payload(true)
-        .filter(history_filter_for_sessions(None, &[], session_ids));
+        .filter(history_filter_for_sessions(None, &[], session_ids, project));
     client
         .search_points(search)
         .await

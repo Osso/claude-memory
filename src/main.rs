@@ -277,9 +277,13 @@ async fn run_search(
 ) -> Result<()> {
     let session = session.as_deref();
     let results = match target {
-        Some(SearchTarget::Prompts) => index::search_prompts(&query, limit, None, session).await?,
-        Some(SearchTarget::Answers) => index::search_answers(&query, limit, None, session).await?,
-        None => index::search_all(&query, limit, None, session).await?,
+        Some(SearchTarget::Prompts) => {
+            index::search_prompts(&query, limit, None, session, None).await?
+        }
+        Some(SearchTarget::Answers) => {
+            index::search_answers(&query, limit, None, session, None).await?
+        }
+        None => index::search_all(&query, limit, None, session, None).await?,
     };
 
     if json {

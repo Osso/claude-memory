@@ -13,6 +13,7 @@ use crate::embed::Embedder;
 use crate::extract::{HistoryType, IndexedChunk};
 use crate::qdrant_hybrid::{
     build_named_vectors, ensure_hybrid_collection, ensure_hybrid_collection_with_vector_size,
+    require_collection,
 };
 
 fn make_chunk(hash: &str) -> IndexedChunk {
@@ -181,4 +182,16 @@ async fn qdrant_collection_rejects_dense_dimension_mismatch_without_recreating()
 
     assert!(error.to_string().contains("dense vector size"));
     assert_eq!(points, 1);
+}
+
+#[tokio::test]
+async fn read_only_collection_check_fails_without_creating() {
+    let collection = format!("test-missing-{}", uuid::Uuid::new_v4());
+    let client = connect_qdrant().unwrap();
+
+    let error = require_collection(&client, &collection).await.unwrap_err();
+    let exists = client.collection_exists(&collection).await.unwrap();
+
+    assert!(format!("{error:#}").contains("does not exist"), "{error:#}");
+    assert!(!exists, "read-only check must not create the collection");
 }
