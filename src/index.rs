@@ -13,8 +13,9 @@ use walkdir::WalkDir;
 use crate::config::embedding_config;
 use crate::embed::Embedder;
 use crate::extract::{
-    HistoryType, IndexedChunk, extract_codex_jsonl, extract_codex_jsonl_answers, extract_jsonl,
-    extract_jsonl_answers, extract_zst, extract_zst_answers,
+    HistoryType, IndexedChunk, JsonlFormat, detect_jsonl_format, extract_codex_jsonl,
+    extract_codex_jsonl_answers, extract_jsonl, extract_jsonl_answers, extract_zst,
+    extract_zst_answers,
 };
 use crate::project::{ProjectResolver, load_project_resolver};
 use crate::qdrant_hybrid::{ensure_hybrid_collection_with_vector_size, ensure_keyword_index};
@@ -453,18 +454,13 @@ fn read_index_file_format(path: &Path) -> Result<IndexFileFormat> {
 
     let file =
         std::fs::File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
-    for line in BufReader::new(file).lines() {
-        let line = line.with_context(|| format!("failed to read {}", path.display()))?;
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
-            continue;
-        };
-        match value.get("type").and_then(serde_json::Value::as_str) {
-            Some("response_item") => return Ok(IndexFileFormat::Codex),
-            Some("session" | "user" | "assistant") => return Ok(IndexFileFormat::ClaudePi),
-            _ => {}
-        }
+    match detect_jsonl_format(BufReader::new(file))
+        .with_context(|| format!("failed to read {}", path.display()))?
+    {
+        Some(JsonlFormat::Codex) => Ok(IndexFileFormat::Codex),
+        Some(JsonlFormat::ClaudePi) => Ok(IndexFileFormat::ClaudePi),
+        None => anyhow::bail!("Unsupported JSONL session format: {}", path.display()),
     }
-    anyhow::bail!("Unsupported JSONL session format: {}", path.display())
 }
 
 pub(crate) fn extract_single_file_history(

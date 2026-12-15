@@ -1,19 +1,24 @@
 //! Index sandbox session trees `<root>/.pi-move-*/` under their registry project id.
 //!
-//! These trees are writable by the sandbox user: symlinks are never followed,
-//! only regular files are read, and a file whose canonical path differs from
-//! its walked path is skipped.
+//! These trees are writable by the sandbox user: the walk never follows
+//! symlinks, and each file is opened without trusting its path (see
+//! [`read_sandbox_file`]).
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::os::unix::fs::MetadataExt;
+use std::io::Read;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 use walkdir::WalkDir;
 
-use super::{IndexState, connect_history_collection, extract_file_chunks, index_file_chunks};
+use super::{
+    IndexState, connect_history_collection, index_file_chunks, is_jsonl_zst, read_pi_session_header,
+};
 use crate::embed::Embedder;
+use crate::extract::{IndexedChunk, detect_jsonl_format, extract_history_bytes};
 use crate::project::{RegistryEntry, load_registry};
 
 const SANDBOX_DIR_PREFIX: &str = ".pi-move-";
@@ -111,21 +116,77 @@ async fn index_sandboxes_with(
 }
 
 async fn index_sandbox_file(state: &IndexState, file: &SandboxFile) -> Result<usize> {
-    let mut chunks = extract_file_chunks(&file.path)?;
+    let content = read_sandbox_file(&file.path, &file.root)?;
+    let chunks = sandbox_chunks(file, &content)?;
+    if chunks.is_empty() {
+        return Ok(0);
+    }
+    index_file_chunks(state, &chunks).await
+}
+
+/// Read a sandbox file without trusting its path: the sandbox user can swap
+/// the file or a parent directory for a symlink between discovery and open.
+/// The last component is opened with `O_NOFOLLOW`, the handle must be a
+/// regular file, and its resolved path (`/proc/self/fd`) must lie under the
+/// canonical `root`, which catches swapped parent directories. Content (zstd
+/// too) is read only from that handle. `O_NONBLOCK` keeps a swapped-in FIFO
+/// from blocking the open; it does not affect regular-file reads.
+fn read_sandbox_file(path: &Path, root: &Path) -> Result<Vec<u8>> {
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .with_context(|| format!("failed to open {}", path.display()))?;
+    if !file.metadata()?.file_type().is_file() {
+        bail!("{} is not a regular file", path.display());
+    }
+    let opened = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
+        .with_context(|| format!("failed to resolve open handle of {}", path.display()))?;
+    if !opened.starts_with(root) {
+        bail!(
+            "{} resolves outside {} to {}",
+            path.display(),
+            root.display(),
+            opened.display()
+        );
+    }
+    let mut content = Vec::new();
+    if is_jsonl_zst(path) {
+        zstd::Decoder::new(file)?.read_to_end(&mut content)?;
+    } else {
+        (&file).read_to_end(&mut content)?;
+    }
+    Ok(content)
+}
+
+/// Chunks tagged with the registry project and the root-relative path.
+fn sandbox_chunks(file: &SandboxFile, content: &[u8]) -> Result<Vec<IndexedChunk>> {
     let relative = file
         .path
         .strip_prefix(&file.root)
         .context("sandbox file outside its root")?
         .to_string_lossy()
         .into_owned();
+    let format = detect_jsonl_format(content)?
+        .with_context(|| format!("Unsupported JSONL session format: {}", file.path.display()))?;
+    let source = if is_jsonl_zst(&file.path) && !read_pi_session_header(content) {
+        "archive"
+    } else {
+        "session"
+    };
+    let mut chunks =
+        extract_history_bytes(content, format, &relative, session_id(&file.path), source)?;
     for chunk in &mut chunks {
-        chunk.path = relative.clone();
         chunk.project = Some(file.project.clone());
     }
-    if chunks.is_empty() {
-        return Ok(0);
-    }
-    index_file_chunks(state, &chunks).await
+    Ok(chunks)
+}
+
+/// File name without its `.jsonl` / `.jsonl.zst` suffix.
+fn session_id(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_string_lossy();
+    let name = name.strip_suffix(".zst").unwrap_or(&name);
+    Some(name.strip_suffix(".jsonl").unwrap_or(name).to_string())
 }
 
 fn discover_sandbox_files(entries: &[RegistryEntry]) -> Vec<SandboxFile> {
@@ -153,7 +214,6 @@ fn discover_root(project: &str, root: &Path) -> Vec<SandboxFile> {
             }
         })
         .filter(|entry| entry.file_type().is_file() && is_session_file(entry.path()))
-        .filter(|entry| is_canonical(entry.path()))
         .filter_map(|entry| {
             let metadata = entry.metadata().ok()?;
             Some(SandboxFile {
@@ -180,10 +240,6 @@ fn is_sandbox_dir(entry: &walkdir::DirEntry) -> bool {
 fn is_session_file(path: &Path) -> bool {
     let name = path.to_string_lossy();
     name.ends_with(".jsonl") || name.ends_with(".jsonl.zst")
-}
-
-fn is_canonical(path: &Path) -> bool {
-    std::fs::canonicalize(path).is_ok_and(|canonical| canonical == path)
 }
 
 fn load_stamps(path: &Path) -> Result<HashMap<String, FileStamp>> {

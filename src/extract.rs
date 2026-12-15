@@ -289,6 +289,81 @@ pub fn extract_zst_answers(path: &Path) -> Result<Vec<IndexedChunk>> {
     )
 }
 
+/// Session JSONL layout, detected from the first recognized record type.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum JsonlFormat {
+    ClaudePi,
+    Codex,
+}
+
+/// Detect the session layout; `None` when no record identifies one.
+pub fn detect_jsonl_format(reader: impl BufRead) -> std::io::Result<Option<JsonlFormat>> {
+    for line in reader.lines() {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&line?) else {
+            continue;
+        };
+        match value.get("type").and_then(serde_json::Value::as_str) {
+            Some("response_item") => return Ok(Some(JsonlFormat::Codex)),
+            Some("session" | "user" | "assistant") => return Ok(Some(JsonlFormat::ClaudePi)),
+            _ => {}
+        }
+    }
+    Ok(None)
+}
+
+/// Prompt and answer chunks from decoded session JSONL already read into memory.
+pub fn extract_history_bytes(
+    content: &[u8],
+    format: JsonlFormat,
+    path: &str,
+    session_id: Option<String>,
+    source: &str,
+) -> Result<Vec<IndexedChunk>> {
+    let metadata = || ChunkMetadata {
+        path: path.to_string(),
+        session_id: session_id.clone(),
+    };
+    let mut chunks = match format {
+        JsonlFormat::ClaudePi => {
+            let mut chunks = extract_chunks_from_reader(
+                BufReader::new(content),
+                extract_user_message,
+                metadata(),
+                HistoryType::Prompt,
+                source,
+            )?;
+            chunks.extend(extract_chunks_from_reader(
+                BufReader::new(content),
+                extract_assistant_message,
+                metadata(),
+                HistoryType::Answer,
+                source,
+            )?);
+            chunks
+        }
+        JsonlFormat::Codex => {
+            let reader = || BufReader::new(content);
+            let mut chunks = extract_codex_chunks_from_reader(
+                reader(),
+                Role::User,
+                metadata(),
+                HistoryType::Prompt,
+            )?;
+            chunks.extend(extract_codex_chunks_from_reader(
+                reader(),
+                Role::Assistant,
+                metadata(),
+                HistoryType::Answer,
+            )?);
+            chunks
+        }
+    };
+    for chunk in &mut chunks {
+        chunk.source = source.to_string();
+    }
+    Ok(chunks)
+}
+
 #[cfg(test)]
 fn extract_user_messages<R: Read>(reader: BufReader<R>) -> Result<Vec<String>> {
     collect_messages(reader, extract_user_message)

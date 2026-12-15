@@ -304,6 +304,7 @@ dependencies = [
  "clap",
  "dirs",
  "hex",
+ "libc",
  "qdrant-client",
  "reqwest",
  "serde",

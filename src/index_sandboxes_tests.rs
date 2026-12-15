@@ -155,6 +155,84 @@ async fn sandbox_indexing_forces_project_skips_links_and_is_incremental() {
     );
 }
 
+/// The sandbox user swaps a discovered file, or its parent directory, for a
+/// symlink to an osso-private file before the indexer opens it.
+#[tokio::test]
+async fn symlink_swaps_after_discovery_are_not_indexed() {
+    let base = std::env::temp_dir().join(format!("cm-sandbox-swap-{}", uuid::Uuid::new_v4()));
+    let moved = base.join("root/.pi-move-x");
+    let private = base.join("private");
+    std::fs::create_dir_all(moved.join("dir")).unwrap();
+    std::fs::create_dir_all(&private).unwrap();
+    std::fs::write(moved.join("kept.jsonl"), transcript("kept", "kept prompt")).unwrap();
+    std::fs::write(moved.join("file.jsonl"), transcript("file", "decoy")).unwrap();
+    std::fs::write(
+        moved.join("dir/nested.jsonl"),
+        transcript("nested", "decoy"),
+    )
+    .unwrap();
+    std::fs::write(private.join("file.jsonl"), transcript("file", "private")).unwrap();
+    std::fs::write(
+        private.join("nested.jsonl"),
+        transcript("nested", "private"),
+    )
+    .unwrap();
+    let entries = vec![RegistryEntry {
+        id: "swap-project".into(),
+        root: base.join("root"),
+    }];
+    let mut files = discover_sandbox_files(&entries);
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    std::fs::remove_file(moved.join("file.jsonl")).unwrap();
+    std::os::unix::fs::symlink(private.join("file.jsonl"), moved.join("file.jsonl")).unwrap();
+    std::fs::rename(moved.join("dir"), moved.join("dir-old")).unwrap();
+    std::os::unix::fs::symlink(&private, moved.join("dir")).unwrap();
+
+    let collection = format!("test-sandbox-swap-{}", uuid::Uuid::new_v4());
+    let client = connect_qdrant().unwrap();
+    ensure_hybrid_collection(&client, &collection)
+        .await
+        .unwrap();
+    let (url, _, shutdown, server) = start_embedding_server().await;
+    let state = IndexState::new(client, collection, Embedder::with_url(url), 4);
+    let mut outcomes = Vec::new();
+    for file in &files {
+        let name = file
+            .path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        outcomes.push((name, index_sandbox_file(&state, file).await.is_ok()));
+    }
+    let payloads = indexed_payloads(&state).await;
+
+    shutdown.send(()).unwrap();
+    server.await.unwrap();
+    state
+        .client
+        .delete_collection(&state.collection)
+        .await
+        .unwrap();
+    std::fs::remove_dir_all(&base).unwrap();
+
+    assert_eq!(
+        outcomes,
+        vec![
+            ("nested.jsonl".to_string(), false),
+            ("file.jsonl".to_string(), false),
+            ("kept.jsonl".to_string(), true),
+        ]
+    );
+    assert_eq!(
+        payloads,
+        vec![(
+            ".pi-move-x/kept.jsonl".to_string(),
+            "swap-project".to_string()
+        )]
+    );
+}
+
 #[test]
 fn unreadable_state_is_an_error_not_an_empty_state() {
     let base = std::env::temp_dir().join(format!("cm-sandbox-state-{}", uuid::Uuid::new_v4()));
