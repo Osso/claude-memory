@@ -188,6 +188,8 @@ pub struct IndexedChunk {
     pub source: String,
     pub path: String,
     pub session_id: Option<String>,
+    /// Resolved project; the payload omits `project` when `None`.
+    pub project: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -526,6 +528,7 @@ fn build_indexed_chunks(
             source: source.to_string(),
             path: metadata.path.clone(),
             session_id: metadata.session_id.clone(),
+            project: None,
         })
         .collect()
 }

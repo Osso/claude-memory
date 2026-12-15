@@ -192,6 +192,7 @@ fn fixture_prompt(n: usize) -> IndexedChunk {
         source: "session".into(),
         path: "fixture.jsonl".into(),
         session_id: None,
+        project: None,
     }
 }
 
@@ -225,7 +226,23 @@ async fn file_lookup_returns_only_existing_candidates_across_batches() {
     assert_eq!(found.unwrap(), expected);
 }
 
+#[test]
+fn payload_includes_project_only_when_resolved() {
+    let unresolved = point_payload(&fixture_prompt(0));
+    let mut chunk = fixture_prompt(0);
+    chunk.project = Some("pi-rust".into());
+    let resolved = point_payload(&chunk);
+
+    assert!(!unresolved.contains_key("project"));
+    assert_eq!(resolved.get("project"), Some(&Value::from("pi-rust")));
+    assert_eq!(resolved.len(), unresolved.len() + 1);
+}
+
 fn point_payload(chunk: &IndexedChunk) -> HashMap<String, Value> {
+    let project = chunk
+        .project
+        .as_ref()
+        .map(|project| ("project", project.clone().into()));
     [
         ("text", chunk.chunk.text.clone().into()),
         ("type", chunk.history_type.as_str().into()),
@@ -238,6 +255,7 @@ fn point_payload(chunk: &IndexedChunk) -> HashMap<String, Value> {
         ("hash", history_hash(chunk).into()),
     ]
     .into_iter()
+    .chain(project)
     .map(|(key, value): (&str, Value)| (key.to_string(), value))
     .collect()
 }

@@ -34,6 +34,7 @@ fn make_chunk(hash: &str) -> IndexedChunk {
         source: "session".to_string(),
         path: "/some/path".to_string(),
         session_id: None,
+        project: None,
     }
 }
 

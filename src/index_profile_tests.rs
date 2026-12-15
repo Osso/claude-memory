@@ -25,6 +25,7 @@ fn make_chunk(hash: &str) -> IndexedChunk {
         source: "session".to_string(),
         path: "/some/path".to_string(),
         session_id: None,
+        project: None,
     }
 }
 
@@ -89,6 +90,7 @@ async fn indexing_writes_only_the_configured_collection() {
         batch_size: 1,
         delay_ms: 0,
         collection: selected.clone(),
+        projects: Default::default(),
     };
 
     let indexed = index_new_chunks(&state, &[make_chunk("selected-collection")])
@@ -120,6 +122,7 @@ async fn indexing_stops_when_an_embedding_batch_fails() {
         batch_size: 1,
         delay_ms: 0,
         collection: collection.clone(),
+        projects: Default::default(),
     };
 
     let error = index_new_chunks(&state, &[make_chunk("failed-embedding")])

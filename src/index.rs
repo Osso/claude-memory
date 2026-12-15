@@ -16,7 +16,15 @@ use crate::extract::{
     HistoryType, IndexedChunk, extract_codex_jsonl, extract_codex_jsonl_answers, extract_jsonl,
     extract_jsonl_answers, extract_zst, extract_zst_answers,
 };
-use crate::qdrant_hybrid::ensure_hybrid_collection_with_vector_size;
+use crate::project::{ProjectResolver, load_project_resolver};
+use crate::qdrant_hybrid::{ensure_hybrid_collection_with_vector_size, ensure_keyword_index};
+
+#[path = "index_project.rs"]
+mod index_project;
+use index_project::file_project;
+
+/// Keyword payload field holding the resolved project id.
+pub const PROJECT_FIELD: &str = "project";
 
 #[path = "index_search.rs"]
 mod index_search;
@@ -98,6 +106,7 @@ struct IndexState {
     batch_size: usize,
     delay_ms: u64,
     collection: String,
+    projects: ProjectResolver,
 }
 
 /// Index all configured Claude, Codex, and Pi session sources.
@@ -238,16 +247,22 @@ fn read_pi_session_header(reader: impl BufRead) -> bool {
 }
 
 async fn init_index_state(batch_size: usize, fresh: bool, delay_ms: u64) -> Result<IndexState> {
+    let projects = load_project_resolver()?;
     let (client, collection) = connect_history_collection().await?;
     let hashes = load_hashes(&client, &collection, fresh).await?;
     let embedder = Embedder::new()?;
     eprintln!("Found {} chunks in {}", hashes.len(), collection);
-    Ok(build_index_state(
-        client, embedder, hashes, batch_size, delay_ms, collection,
-    ))
+    Ok(IndexState {
+        hashes: Mutex::new(hashes),
+        delay_ms,
+        projects,
+        ..IndexState::new(client, collection, embedder, batch_size)
+    })
 }
 
-async fn connect_history_collection() -> Result<(Qdrant, String)> {
+/// Connect to the configured collection for writing, creating it and the
+/// `project` keyword index when missing.
+pub(crate) async fn connect_history_collection() -> Result<(Qdrant, String)> {
     let client = connect_qdrant()?;
     let embedding = embedding_config()?;
 
@@ -257,6 +272,7 @@ async fn connect_history_collection() -> Result<(Qdrant, String)> {
         embedding.vector_size,
     )
     .await?;
+    ensure_keyword_index(&client, &embedding.collection, PROJECT_FIELD).await?;
     Ok((client, embedding.collection))
 }
 
@@ -269,21 +285,17 @@ async fn load_hashes(client: &Qdrant, collection: &str, fresh: bool) -> Result<H
     get_existing_hashes(client, collection).await
 }
 
-fn build_index_state(
-    client: Qdrant,
-    embedder: Embedder,
-    hashes: HashSet<String>,
-    batch_size: usize,
-    delay_ms: u64,
-    collection: String,
-) -> IndexState {
-    IndexState {
-        client,
-        embedder,
-        hashes: Mutex::new(hashes),
-        batch_size,
-        delay_ms,
-        collection,
+impl IndexState {
+    fn new(client: Qdrant, collection: String, embedder: Embedder, batch_size: usize) -> Self {
+        IndexState {
+            client,
+            embedder,
+            hashes: Mutex::new(HashSet::new()),
+            batch_size,
+            delay_ms: 0,
+            collection,
+            projects: ProjectResolver::default(),
+        }
     }
 }
 
@@ -299,7 +311,12 @@ async fn index_discovered_files(
 
     for (position, file) in files.iter().enumerate() {
         match extract_index_file(file, sources, history_type) {
-            Ok(chunks) => indexed += index_new_chunks(state, &chunks).await?,
+            Ok(mut chunks) => {
+                let project =
+                    file_project(&file.path, sources.claude_projects_dir, &state.projects);
+                set_project(&mut chunks, project.as_deref());
+                indexed += index_new_chunks(state, &chunks).await?
+            }
             Err(error) => tracing::warn!("Failed to extract {}: {}", file.path.display(), error),
         }
         report_index_progress("Sources", position, files.len(), indexed);
@@ -343,6 +360,12 @@ fn extract_index_file(
         }
     }
     Ok(chunks)
+}
+
+fn set_project(chunks: &mut [IndexedChunk], project: Option<&str>) {
+    for chunk in chunks {
+        chunk.project = project.map(str::to_string);
+    }
 }
 
 fn extract_claude_jsonl(
@@ -475,19 +498,32 @@ fn is_archive_session_path(path: &Path) -> bool {
 
 /// Index a single conversation file (both prompts and answers).
 pub async fn index_file(path: &Path, batch_size: usize) -> Result<usize> {
-    let mut chunks = extract_single_file_history(path, HistoryType::Prompt)?;
-    let prompt_end = chunks.len();
-    chunks.extend(extract_single_file_history(path, HistoryType::Answer)?);
+    let mut chunks = extract_file_chunks(path)?;
     if chunks.is_empty() {
         return Ok(0);
     }
+    let claude_projects = dirs::home_dir()
+        .context("no home directory")?
+        .join(".claude/projects");
+    let project = file_project(path, &claude_projects, &load_project_resolver()?);
+    set_project(&mut chunks, project.as_deref());
     let (client, collection) = connect_history_collection().await?;
-    let hashes = index_writer::fetch_file_hashes(&client, &collection, &chunks).await?;
-    let state = build_index_state(client, Embedder::new()?, hashes, batch_size, 0, collection);
-    let (prompts, answers) = chunks.split_at(prompt_end);
-    let prompt_count = index_new_chunks(&state, prompts).await?;
-    let answer_count = index_new_chunks(&state, answers).await?;
-    Ok(prompt_count + answer_count)
+    let state = IndexState::new(client, collection, Embedder::new()?, batch_size);
+    index_file_chunks(&state, &chunks).await
+}
+
+/// Prompt and answer chunks of one session file.
+fn extract_file_chunks(path: &Path) -> Result<Vec<IndexedChunk>> {
+    let mut chunks = extract_single_file_history(path, HistoryType::Prompt)?;
+    chunks.extend(extract_single_file_history(path, HistoryType::Answer)?);
+    Ok(chunks)
+}
+
+/// Index one file's chunks, looking up only the point IDs this file can write.
+async fn index_file_chunks(state: &IndexState, chunks: &[IndexedChunk]) -> Result<usize> {
+    let hashes = index_writer::fetch_file_hashes(&state.client, &state.collection, chunks).await?;
+    *state.hashes.lock().await = hashes;
+    index_new_chunks(state, chunks).await
 }
 
 /// Show collection statistics.

@@ -3,9 +3,9 @@
 use anyhow::{Context, Result};
 use qdrant_client::Qdrant;
 use qdrant_client::qdrant::{
-    CreateCollectionBuilder, Distance, Document, GetCollectionInfoResponse,
-    SparseVectorParamsBuilder, SparseVectorsConfigBuilder, Vector, VectorParamsBuilder,
-    VectorsConfigBuilder, vectors_config,
+    CreateCollectionBuilder, CreateFieldIndexCollectionBuilder, Distance, Document, FieldType,
+    GetCollectionInfoResponse, SparseVectorParamsBuilder, SparseVectorsConfigBuilder, Vector,
+    VectorParamsBuilder, VectorsConfigBuilder, vectors_config,
 };
 use std::collections::HashMap;
 
@@ -77,6 +77,38 @@ pub async fn ensure_hybrid_collection_with_vector_size(
         client.delete_collection(name).await?;
         create_hybrid_collection_with_vector_size(client, name, vector_size).await?;
     }
+    Ok(())
+}
+
+/// Fail unless the collection exists. Read-only paths use this instead of creating it.
+pub async fn require_collection(client: &Qdrant, name: &str) -> Result<()> {
+    let exists = client
+        .collection_exists(name)
+        .await
+        .with_context(|| format!("failed to check collection `{name}`"))?;
+    if !exists {
+        anyhow::bail!("collection `{name}` does not exist; run `claude-memory index` first");
+    }
+    Ok(())
+}
+
+/// Create a keyword payload index on `field` unless one already exists.
+pub async fn ensure_keyword_index(client: &Qdrant, collection: &str, field: &str) -> Result<()> {
+    let info = client.collection_info(collection).await?;
+    let indexed = info
+        .result
+        .as_ref()
+        .is_some_and(|result| result.payload_schema.contains_key(field));
+    if indexed {
+        return Ok(());
+    }
+    client
+        .create_field_index(
+            CreateFieldIndexCollectionBuilder::new(collection, field, FieldType::Keyword)
+                .wait(true),
+        )
+        .await
+        .with_context(|| format!("failed to create `{field}` keyword index on `{collection}`"))?;
     Ok(())
 }
 

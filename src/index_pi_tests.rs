@@ -5,13 +5,16 @@ use tokio::sync::Mutex;
 
 use super::index_tests::start_embedding_server;
 use super::{
-    IndexFile, IndexFileSource, IndexSources, IndexState, collect_index_files, connect_qdrant,
-    extract_single_file_history, get_existing_hashes, index_discovered_files,
+    IndexFile, IndexFileSource, IndexSources, IndexState, PROJECT_FIELD, collect_index_files,
+    connect_qdrant, extract_single_file_history, get_existing_hashes, index_discovered_files,
     search_prompt_and_answer_sources_with,
 };
 use crate::embed::Embedder;
 use crate::extract::HistoryType;
-use crate::qdrant_hybrid::ensure_hybrid_collection;
+use crate::project::ProjectResolver;
+use crate::qdrant_hybrid::{ensure_hybrid_collection, ensure_keyword_index};
+use qdrant_client::qdrant::ScrollPointsBuilder;
+use std::collections::BTreeMap;
 
 const SESSION_ID: &str = "019f-pi-compression-fixture";
 const TRANSCRIPT: &str = concat!(
@@ -158,6 +161,7 @@ async fn compressed_pi_fixture_is_searchable_as_session() {
         batch_size: 1,
         delay_ms: 0,
         collection,
+        projects: Default::default(),
     };
     let files = collect_index_files(&sources(&root, &unused));
     let indexed = index_both(&state, &sources(&root, &unused), &files).await;
@@ -173,6 +177,69 @@ async fn compressed_pi_fixture_is_searchable_as_session() {
 
     assert_eq!(indexed, 2);
     assert_eq!(records, expected_records());
+}
+
+#[tokio::test]
+async fn indexed_pi_points_carry_project_resolved_from_header_cwd() {
+    let root = create_pi_directory();
+    let unused = root.join("unused");
+    write_compressed(&root.join(format!("{SESSION_ID}.jsonl.zst")), TRANSCRIPT);
+    let collection = format!("test-pi-project-{}", uuid::Uuid::new_v4());
+    let client = connect_qdrant().unwrap();
+    ensure_hybrid_collection(&client, &collection)
+        .await
+        .unwrap();
+    ensure_keyword_index(&client, &collection, PROJECT_FIELD)
+        .await
+        .unwrap();
+    ensure_keyword_index(&client, &collection, PROJECT_FIELD)
+        .await
+        .unwrap();
+    let (url, _, shutdown, server) = start_embedding_server().await;
+    let prefixes = BTreeMap::from([("tmp-project".to_string(), vec!["/tmp".to_string()])]);
+    let state = IndexState {
+        client,
+        embedder: Embedder::with_url(url),
+        hashes: Mutex::new(HashSet::new()),
+        batch_size: 1,
+        delay_ms: 0,
+        collection,
+        projects: ProjectResolver::new(&prefixes, &[]),
+    };
+    let sources = sources(&root, &unused);
+    index_both(&state, &sources, &collect_index_files(&sources)).await;
+    let page = state
+        .client
+        .scroll(ScrollPointsBuilder::new(&state.collection).with_payload(true))
+        .await
+        .unwrap();
+    let info = state
+        .client
+        .collection_info(&state.collection)
+        .await
+        .unwrap();
+    shutdown.send(()).unwrap();
+    server.await.unwrap();
+    state
+        .client
+        .delete_collection(&state.collection)
+        .await
+        .unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+
+    let projects: Vec<_> = page
+        .result
+        .iter()
+        .map(|point| point.payload.get("project").cloned())
+        .collect();
+    assert_eq!(projects, vec![Some("tmp-project".into()); 2]);
+    assert!(
+        info.result
+            .unwrap()
+            .payload_schema
+            .contains_key(PROJECT_FIELD),
+        "project keyword index exists"
+    );
 }
 
 #[tokio::test]
@@ -194,6 +261,7 @@ async fn compressed_pi_rename_retains_search_results_without_duplicates_after_re
         batch_size: 1,
         delay_ms: 0,
         collection: collection.clone(),
+        projects: Default::default(),
     };
     let sources = sources(&root, &unused);
     let first = index_both(&state, &sources, &collect_index_files(&sources)).await;
@@ -212,6 +280,7 @@ async fn compressed_pi_rename_retains_search_results_without_duplicates_after_re
         batch_size: 1,
         delay_ms: 0,
         collection,
+        projects: Default::default(),
     };
     let compressed_files = collect_index_files(&sources);
     let second = index_both(&restarted, &sources, &compressed_files).await;

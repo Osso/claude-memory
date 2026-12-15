@@ -111,10 +111,11 @@ pub fn encode_claude_dir_name(path: &str) -> String {
 }
 
 /// Claude project directory name encoded in an archive file name
-/// (`<dir-name>_<uuid>.jsonl.zst`).
+/// (`<dir-name>_<uuid>.jsonl.zst`). Encoded names start with `-` because
+/// Claude cwds are absolute; this rejects Pi `<timestamp>_<id>` names.
 pub fn claude_archive_dir_name(file_name: &str) -> Option<&str> {
     let (prefix, _uuid) = file_name.rsplit_once('_')?;
-    (!prefix.is_empty()).then_some(prefix)
+    prefix.starts_with('-').then_some(prefix)
 }
 
 /// Parse registry lines `<id> <uid> <root>`; blank and `#` lines are ignored.
@@ -290,6 +291,10 @@ mod tests {
             Some("-home-osso-claude")
         );
         assert_eq!(claude_archive_dir_name("no-separator.jsonl.zst"), None);
+        assert_eq!(
+            claude_archive_dir_name("2026-09-16T08-45-09-661Z_01a0a964.jsonl"),
+            None
+        );
     }
 
     #[test]
