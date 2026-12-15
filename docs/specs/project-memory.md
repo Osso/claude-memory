@@ -39,5 +39,5 @@ Per-project session memory for Pi project sandboxes on agent-server. Qdrant is c
 
 ## Known gaps (current cycle)
 
-- `serve` needs osso to create `<root>/.cache/claude-memory`. On agent-server (checked 2026-12-15) the `.cache` ACL denies osso for `browser` (mask `---`) and `file-manager` (no `user:osso` entry), so those instances fail to start until the ACL is restored.
-
+- The sandbox binary `/opt/pi-tools/bin/claude-memory` is a root-owned copy. Maintenance refreshes it (`./deploy.sh pi-tools`) after each claude-memory deploy.
+- The first `index-sandboxes` run over about 71,000 files takes hours (about 120 files/min measured on 2026-12-15).
