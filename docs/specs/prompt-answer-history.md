@@ -49,6 +49,16 @@ Prompt and answer history indexing stores raw user prompts and assistant respons
 - [x] After shared embedding and setup succeed, keep prompt and answer Qdrant failures isolated so the successful group still reaches enrichment output.
 - [x] Leave project summaries, KB Markdown, manual memories, and the `claude-memory`, `claude-session-prompts`, and `claude-answers` stores outside this index.
 
+### Qdrant access and projects
+
+- [x] Build every Qdrant client (production and live-Qdrant tests) through one function that sends the key from optional `[qdrant] api_key_file` (trimmed; unreadable or blank files fail; the value is never logged). Without the setting, no key is sent.
+- [x] Resolve a `project` id from optional `[projects]`: `registry` lines `<id> <uid> <root>` (each root is a plain prefix for `<id>`) and `[projects.prefixes]` lists. A plain prefix matches the directory or its children; a trailing `*` is a raw string prefix; the longest match wins; no match means no project.
+- [x] Match Claude project directory names and archive name prefixes against prefixes encoded like Claude Code (every non-alphanumeric character becomes `-`).
+- [x] Store keyword payload `project` only when resolved: Pi from the session header `cwd`, Codex from `session_meta` `cwd`, Claude live sessions from their project directory, Claude archives from the file-name prefix. Writers create the `project` keyword index when missing.
+- [x] Keep search and `enrich` read-only: fail when the configured collection is missing instead of creating it. History filters and the `--session` ID scan accept an optional project restriction; the CLI passes none.
+- [x] `claude-memory index-sandboxes` indexes `*.jsonl`/`*.jsonl.zst` under each registry `<root>/.pi-move-*/` with the registry id as forced project and paths relative to the root. It never follows symlinks, reads only regular files whose canonical path equals the walked path, skips files whose size and mtime match `~/.local/state/claude-memory/sandbox-index.json`, logs and continues past failing files, and prints a summary.
+- [x] `claude-memory backfill-projects [--dry-run]` resolves each indexed `(source, path)` once and sets `project` only on points where it is missing or different, then prints point and file coverage. `--dry-run` writes nothing.
+
 ### CLI search
 
 - [x] Run `claude-memory search <query>` as one globally ranked prompt+answer Qdrant query.
