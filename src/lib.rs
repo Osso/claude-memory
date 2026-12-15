@@ -7,4 +7,5 @@ pub mod extract;
 pub mod index;
 pub mod kb_search;
 pub mod page_index;
+pub mod project;
 pub mod qdrant_hybrid;
