@@ -1,8 +1,9 @@
 use anyhow::Result;
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Parser, Subcommand};
 use claude_memory::index;
+use claude_memory::serve::{self, SearchTarget};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tracing_subscriber::EnvFilter;
 
 mod indexing_cmds;
@@ -137,12 +138,14 @@ enum Command {
 
     /// Show collection statistics
     Stats,
-}
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
-enum SearchTarget {
-    Prompts,
-    Answers,
+    /// Serve read-only search and enrich for one registry project on
+    /// `<root>/.cache/claude-memory/serve.sock`
+    Serve {
+        /// Project id from the `[projects] registry`
+        #[arg(long)]
+        project: String,
+    },
 }
 
 fn parse_session_filter(value: &str) -> std::result::Result<String, String> {
@@ -164,7 +167,58 @@ fn init_tracing() {
         .init();
 }
 
+/// With `CLAUDE_MEMORY_SOCKET` set, `search` and `enrich` go to that socket
+/// and `index-file` is a no-op; no Qdrant or embedding config is read.
 async fn run_command(command: Command) -> Result<()> {
+    let Some(socket) = std::env::var_os(serve::SOCKET_ENV) else {
+        return run_local_command(command).await;
+    };
+    let socket = PathBuf::from(socket);
+    match command {
+        Command::Search {
+            query,
+            limit,
+            target,
+            session,
+            json,
+        } => {
+            let request = serve::Request::Search {
+                query,
+                limit,
+                target,
+                session,
+            };
+            let response = serve::send_request(&socket, &request).await?;
+            print_search_results(&response.results.unwrap_or_default(), json)
+        }
+        Command::Enrich { prompt, limit } => run_socket_enrich(&socket, prompt, limit).await,
+        Command::IndexFile { .. } => {
+            eprintln!(
+                "claude-memory: {} is set; index-file skipped",
+                serve::SOCKET_ENV
+            );
+            Ok(())
+        }
+        command => run_local_command(command).await,
+    }
+}
+
+/// Like local `enrich`, a failed lookup is reported on stderr and the hook
+/// still receives `{}`.
+async fn run_socket_enrich(socket: &Path, prompt: Option<String>, limit: usize) -> Result<()> {
+    let prompt = claude_memory::enrich_cmd::read_enrich_prompt(prompt)?;
+    let request = serve::Request::Enrich { prompt, limit };
+    match serve::send_request(socket, &request).await {
+        Ok(response) => println!("{}", response.output.unwrap_or_else(|| "{}".to_string())),
+        Err(error) => {
+            eprintln!("enrich: socket request failed: {error:#}");
+            println!("{{}}");
+        }
+    }
+    Ok(())
+}
+
+async fn run_local_command(command: Command) -> Result<()> {
     match command {
         Command::Index { .. } | Command::IndexFile { .. } => run_indexing_command(command).await,
         Command::IndexSandboxes { batch_size } => {
@@ -186,6 +240,7 @@ async fn run_command(command: Command) -> Result<()> {
             claude_memory::enrich_cmd::run_enrich(prompt, limit).await
         }
         Command::Stats => index::show_stats().await,
+        Command::Serve { project } => serve::serve(&project).await,
     }
 }
 
@@ -304,12 +359,15 @@ async fn run_search(
         }
         None => index::search_all(&query, limit, None, session, None).await?,
     };
+    print_search_results(&results, json)
+}
 
+fn print_search_results(results: &[index::SearchResult], json: bool) -> Result<()> {
     if json {
         let stdout = std::io::stdout();
-        return write_results_json(&results, &mut stdout.lock());
+        return write_results_json(results, &mut stdout.lock());
     }
-    print_results(&results)
+    print_results(results)
 }
 
 fn write_results_json(results: &[index::SearchResult], output: &mut impl Write) -> Result<()> {

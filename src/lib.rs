@@ -10,3 +10,4 @@ pub mod kb_search;
 pub mod page_index;
 pub mod project;
 pub mod qdrant_hybrid;
+pub mod serve;

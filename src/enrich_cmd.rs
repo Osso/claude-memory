@@ -5,7 +5,9 @@ use std::io::Read;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use qdrant_client::Qdrant;
 
+use crate::embed::Embedder;
 use crate::{index, kb_search};
 
 const MAX_KB_RESULTS: usize = 3;
@@ -25,22 +27,57 @@ const PI_RESTART_NOTICE: &str =
     "The agent process was restarted by tool request. Continue from the current session.";
 
 pub async fn run_enrich(prompt: Option<String>, limit: usize) -> Result<()> {
-    let prompt = read_prompt(prompt, std::io::stdin().lock())?;
+    let prompt = read_enrich_prompt(prompt)?;
     if !needs_enrichment(&prompt) {
-        print_hook_output("");
+        println!("{}", hook_output(""));
         return Ok(());
     }
 
     let mut sections = Vec::new();
-    add_session_chunk_section(&prompt, limit, &mut sections).await;
+    let search = index::search_prompt_and_answer_sources(
+        &prompt,
+        session_chunk_limit(limit),
+        RAW_SESSION_SOURCES,
+    );
+    add_session_chunk_section(search, &mut sections).await;
     add_kb_section(&prompt, limit, &mut sections);
-
-    if sections.is_empty() {
-        print_hook_output("");
-    } else {
-        print_hook_output(&sections.join("\n\n"));
-    }
+    println!("{}", hook_output(&sections.join("\n\n")));
     Ok(())
+}
+
+/// Hook JSON for `serve`: session chunks of `project` only, no KB section.
+pub async fn project_enrich_output(
+    client: &Qdrant,
+    embedder: &Embedder,
+    collection: &str,
+    prompt: &str,
+    limit: usize,
+    project: &str,
+) -> String {
+    if !needs_enrichment(prompt) {
+        return hook_output("");
+    }
+    let mut sections = Vec::new();
+    let search = index::search_prompt_and_answer_sources_with(
+        client,
+        embedder,
+        collection,
+        prompt,
+        session_chunk_limit(limit),
+        RAW_SESSION_SOURCES,
+        Some(project),
+    );
+    add_session_chunk_section(search, &mut sections).await;
+    hook_output(&sections.join("\n\n"))
+}
+
+fn session_chunk_limit(limit: usize) -> usize {
+    limit.min(MAX_SESSION_CHUNKS_PER_GROUP)
+}
+
+/// Read the enrich prompt: the argument, else UserPromptSubmit JSON from stdin.
+pub fn read_enrich_prompt(prompt: Option<String>) -> Result<String> {
+    read_prompt(prompt, std::io::stdin().lock())
 }
 
 fn needs_enrichment(prompt: &str) -> bool {
@@ -60,10 +97,10 @@ fn read_prompt(prompt: Option<String>, mut hook_input: impl Read) -> Result<Stri
     Ok(input["prompt"].as_str().unwrap_or("").to_string())
 }
 
-async fn add_session_chunk_section(prompt: &str, limit: usize, sections: &mut Vec<String>) {
-    let session_limit = limit.min(MAX_SESSION_CHUNKS_PER_GROUP);
-    let search =
-        index::search_prompt_and_answer_sources(prompt, session_limit, RAW_SESSION_SOURCES);
+async fn add_session_chunk_section(
+    search: impl Future<Output = Result<index::PromptAnswerSearchResults>>,
+    sections: &mut Vec<String>,
+) {
     let searches = match within_deadline(search, SESSION_SEARCH_DEADLINE).await {
         Ok(searches) => searches,
         Err(error) => {
@@ -131,19 +168,19 @@ fn add_kb_context_sections(context: kb_search::KbContextSearch, sections: &mut V
     }
 }
 
-fn print_hook_output(context: &str) {
+/// The exact hook JSON line `enrich` prints (without the newline).
+fn hook_output(context: &str) -> String {
     if context.is_empty() {
-        println!("{{}}");
-        return;
+        return "{}".to_string();
     }
 
-    let output = serde_json::json!({
+    serde_json::json!({
         "hookSpecificOutput": {
             "hookEventName": "UserPromptSubmit",
             "additionalContext": context
         }
-    });
-    println!("{output}");
+    })
+    .to_string()
 }
 
 fn format_session_chunk_results(

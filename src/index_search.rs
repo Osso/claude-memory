@@ -47,10 +47,12 @@ pub(crate) async fn search_prompt_and_answer_sources(
         query,
         limit,
         sources,
+        None,
     )
     .await
 }
 
+/// `project` restricts both groups to points with that `project` payload.
 pub(crate) async fn search_prompt_and_answer_sources_with(
     client: &Qdrant,
     embedder: &Embedder,
@@ -58,6 +60,7 @@ pub(crate) async fn search_prompt_and_answer_sources_with(
     query: &str,
     limit: usize,
     sources: &[&str],
+    project: Option<&str>,
 ) -> Result<PromptAnswerSearchResults> {
     let query_vec = embedder.embed(query).await?;
     let prompt_search = history_search(
@@ -67,7 +70,7 @@ pub(crate) async fn search_prompt_and_answer_sources_with(
         Some(HistoryType::Prompt),
         sources,
         &[],
-        None,
+        project,
     );
     let answer_search = history_search(
         collection,
@@ -76,7 +79,7 @@ pub(crate) async fn search_prompt_and_answer_sources_with(
         Some(HistoryType::Answer),
         sources,
         &[],
-        None,
+        project,
     );
     let (prompts, answers) = tokio::join!(
         client.search_points(prompt_search),
@@ -189,34 +192,63 @@ async fn search_collection<'a>(
 
     let (client, embedding) = connect_configured_history_collection().await?;
     let sources: Vec<&str> = sources.into_iter().collect();
-    let session_ids = match session {
+    let request = HistoryQuery {
+        query,
+        limit,
+        sources: &sources,
+        history_type,
+        session,
+        project,
+    };
+    search_history_with(&client, &Embedder::new()?, &embedding.collection, &request).await
+}
+
+/// One session-history search; every field narrows the result set.
+pub struct HistoryQuery<'a> {
+    pub query: &'a str,
+    pub limit: usize,
+    pub sources: &'a [&'a str],
+    pub history_type: Option<HistoryType>,
+    /// Session-ID substring; matching IDs are looked up within `project`.
+    pub session: Option<&'a str>,
+    /// Restricts results to points with this `project` payload.
+    pub project: Option<&'a str>,
+}
+
+/// Search `collection` with an explicit client and embedder.
+pub async fn search_history_with(
+    client: &Qdrant,
+    embedder: &Embedder,
+    collection: &str,
+    request: &HistoryQuery<'_>,
+) -> Result<Vec<SearchResult>> {
+    let session_ids = match request.session {
         Some(substring) => {
             query_matching_session_ids(
-                &client,
-                &embedding.collection,
-                history_type,
-                &sources,
-                project,
+                client,
+                collection,
+                request.history_type,
+                request.sources,
+                request.project,
                 substring,
             )
             .await?
         }
         None => Vec::new(),
     };
-    if session.is_some() && session_ids.is_empty() {
+    if request.session.is_some() && session_ids.is_empty() {
         return Ok(Vec::new());
     }
 
-    let embedder = Embedder::new()?;
-    let query_vec = embedder.embed(query).await?;
+    let query_vec = embedder.embed(request.query).await?;
     let search = history_search(
-        &embedding.collection,
+        collection,
         query_vec,
-        limit,
-        history_type,
-        &sources,
+        request.limit,
+        request.history_type,
+        request.sources,
         &session_ids,
-        project,
+        request.project,
     );
     let results = client
         .search_points(search)
@@ -226,7 +258,7 @@ async fn search_collection<'a>(
 }
 
 /// Read-only: fails when the configured collection is missing instead of creating it.
-async fn connect_configured_history_collection() -> Result<(Qdrant, EmbeddingConfig)> {
+pub(crate) async fn connect_configured_history_collection() -> Result<(Qdrant, EmbeddingConfig)> {
     let client = super::connect_qdrant()?;
     let embedding = embedding_config()?;
     require_collection(&client, &embedding.collection).await?;

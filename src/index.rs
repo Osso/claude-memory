@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result};
 use qdrant_client::Qdrant;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader};
@@ -35,12 +35,13 @@ mod index_search;
 #[path = "index_writer.rs"]
 mod index_writer;
 mod search_results;
-pub(crate) use index_search::search_prompt_and_answer_sources;
-pub use index_search::{global_history_filter, history_filter};
-#[cfg(test)]
+pub use index_search::{HistoryQuery, global_history_filter, history_filter, search_history_with};
 pub(crate) use index_search::{
-    history_filter_for_sessions, query_matching_session_ids, search_prompt_and_answer_sources_with,
+    PromptAnswerSearchResults, connect_configured_history_collection,
+    search_prompt_and_answer_sources, search_prompt_and_answer_sources_with,
 };
+#[cfg(test)]
+pub(crate) use index_search::{history_filter_for_sessions, query_matching_session_ids};
 pub use index_search::{
     search_all, search_answer_sources, search_answers, search_prompt_sources, search_prompts,
 };
@@ -63,7 +64,7 @@ pub fn connect_qdrant() -> Result<Qdrant> {
     builder.build().context("failed to connect to Qdrant")
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct SearchResult {
     #[serde(rename = "type")]
     pub record_type: String,
@@ -561,4 +562,4 @@ mod index_pi_tests;
 mod index_profile_tests;
 #[cfg(test)]
 #[path = "index_tests.rs"]
-mod index_tests;
+pub(crate) mod index_tests;

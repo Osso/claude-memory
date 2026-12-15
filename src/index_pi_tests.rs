@@ -62,6 +62,7 @@ async fn search_records(state: &IndexState) -> Vec<(String, String, String, Stri
         "Pi compressed",
         10,
         &["session", "archive"],
+        None,
     )
     .await
     .unwrap();
